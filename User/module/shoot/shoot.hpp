@@ -13,7 +13,7 @@
 namespace mr::module::shoot {
 
 constexpr std::size_t kMaxFrictionMotors = 6;
-constexpr std::size_t kMaxLevels = 2;
+constexpr float kRadiansPerSecondToRpm = 60.0f / 6.28318530718f;
 
 enum class Status : uint8_t {
   kOk,
@@ -55,12 +55,10 @@ struct HeatConfig {
 
 struct Config {
   std::size_t friction_count = 0;
-  std::array<uint8_t, kMaxFrictionMotors> friction_level{}; // 1-based.
-  std::array<float, kMaxLevels> level_velocity_ratio{1.0f, 1.0f};
-  float friction_target_velocity_rad_s = 0.0f;
+  std::array<float, kMaxFrictionMotors> friction_target_rpm{};
   float friction_input_cutoff_hz = 0.0f;
   float friction_output_cutoff_hz = 0.0f;
-  MrPidConfig friction_pid{}; // rad/s -> N*m.
+  MrPidConfig friction_pid{}; // motor-shaft rpm -> N*m.
 
   std::size_t trigger_teeth_per_revolution = 0;
   float trigger_max_velocity_rad_s = 0.0f; // Feeder disk output.
@@ -77,7 +75,7 @@ struct Config {
   float jam_suspected_time_s = 0.0f;
   float jam_recovery_time_s = 0.3f;
   float jam_recovery_current_a = 0.0f;
-  float shot_detect_velocity_drop_rad_s = 0.0f;
+  float shot_detect_velocity_drop_rpm = 0.0f;
   float shot_detect_suspected_time_s = 0.0005f;
   float friction_ready_ratio = 0.95f;
   HeatConfig heat{};
@@ -87,6 +85,7 @@ struct Config {
 struct MotorFeedback {
   float position_rad = 0.0f;
   float velocity_rad_s = 0.0f;
+  float velocity_rpm = 0.0f;
   float torque_nm = 0.0f;
   float current_a = 0.0f;
   float temperature_c = 0.0f;
@@ -110,6 +109,7 @@ class MotorDevice {
   virtual float PeakTorqueNm() const = 0;
   virtual float MaxVelocityRadS() const = 0;
   virtual float CurrentA() const = 0;
+  virtual float VelocityRpm() const = 0;
 };
 
 template <typename Motor>
@@ -136,6 +136,10 @@ class MotorDeviceAdapter final : public MotorDevice {
         motor_->GetInstallConfig().external_ratio;
     return torque_per_amp > 0 ? state.torque_nm / torque_per_amp : 0.0f;
   }
+  float VelocityRpm() const override {
+    return motor_->GetState().velocity_rad_s * Motor::gear_ratio() *
+        motor_->GetInstallConfig().external_ratio * kRadiansPerSecondToRpm;
+  }
 
  private:
   Motor* motor_;
@@ -159,8 +163,8 @@ struct Debug {
   float trigger_target_position_rad = 0.0f;
   float trigger_position_output_rad_s = 0.0f;
   float trigger_torque_output_nm = 0.0f;
-  float friction_average_velocity_rad_s = 0.0f;
-  float friction_velocity_drop_rad_s = 0.0f;
+  float friction_average_velocity_rpm = 0.0f;
+  float friction_velocity_drop_rpm = 0.0f;
   float estimated_heat = 0.0f;
   float fused_heat = 0.0f;
   uint32_t shots_fired = 0;
@@ -343,15 +347,18 @@ class Shoot final {
       if (device->Update() != DEVICE_OK) return Status::kStaleFeedback;
       const auto state = device->State();
       const float current = device->CurrentA();
+      const float velocity_rpm = device->VelocityRpm();
       if (!state.online || !state.feedback_valid || !state.position_valid ||
           uint32_t(now_ms - state.last_feedback_tick) > config_.feedback_timeout_ms ||
           !Finite(state.position_rad) || !Finite(state.velocity_rad_s) ||
-          !Finite(state.torque_nm) || !Finite(state.temperature_c) || !Finite(current)) {
+          !Finite(state.torque_nm) || !Finite(state.temperature_c) || !Finite(current) ||
+          !Finite(velocity_rpm)) {
         feedback_.valid = false;
         return Status::kStaleFeedback;
       }
-      MotorFeedback value{state.position_rad, state.velocity_rad_s, state.torque_nm,
-                          current, state.temperature_c, state.last_feedback_tick, true};
+      MotorFeedback value{state.position_rad, state.velocity_rad_s, velocity_rpm,
+                          state.torque_nm, current, state.temperature_c,
+                          state.last_feedback_tick, true};
       if (i == config_.friction_count) feedback_.trigger = value;
       else feedback_.friction[i] = value;
     }
@@ -385,7 +392,6 @@ class Shoot final {
   static bool ValidConfig(const Config& c) {
     if (c.friction_count == 0 || c.friction_count > kMaxFrictionMotors ||
         c.trigger_teeth_per_revolution == 0 || c.feedback_timeout_ms == 0 ||
-        !Finite(c.friction_target_velocity_rad_s) || c.friction_target_velocity_rad_s <= 0 ||
         !Finite(c.friction_input_cutoff_hz) || !Finite(c.friction_output_cutoff_hz) ||
         !Finite(c.trigger_max_velocity_rad_s) || c.trigger_max_velocity_rad_s <= 0 ||
         !Finite(c.trigger_position_cutoff_hz) || !Finite(c.trigger_velocity_cutoff_hz) ||
@@ -395,7 +401,7 @@ class Shoot final {
         !Finite(c.jam_suspected_time_s) || c.jam_suspected_time_s < 0 ||
         !Finite(c.jam_recovery_time_s) || c.jam_recovery_time_s < 0 ||
         !Finite(c.jam_recovery_current_a) || c.jam_recovery_current_a < 0 ||
-        !Finite(c.shot_detect_velocity_drop_rad_s) || c.shot_detect_velocity_drop_rad_s < 0 ||
+        !Finite(c.shot_detect_velocity_drop_rpm) || c.shot_detect_velocity_drop_rpm < 0 ||
         !Finite(c.shot_detect_suspected_time_s) || c.shot_detect_suspected_time_s < 0 ||
         !Finite(c.friction_ready_ratio) || c.friction_ready_ratio <= 0 ||
         c.friction_ready_ratio > 1 || !ValidPid(c.friction_pid) ||
@@ -405,9 +411,7 @@ class Shoot final {
         !Finite(c.heat.saturation_threshold) || !Finite(c.heat.stop_threshold) ||
         !Finite(c.heat.reserve_shots) || c.heat.reserve_shots < 0)) return false;
     for (std::size_t i = 0; i < c.friction_count; ++i)
-      if (c.friction_level[i] == 0 || c.friction_level[i] > kMaxLevels) return false;
-    for (float ratio : c.level_velocity_ratio)
-      if (!Finite(ratio) || ratio <= 0) return false;
+      if (!Finite(c.friction_target_rpm[i]) || c.friction_target_rpm[i] <= 0) return false;
     return true;
   }
 
@@ -522,19 +526,26 @@ class Shoot final {
     float sum = 0;
     for (std::size_t i = 0; i < config_.friction_count; ++i)
       sum += fabsf(friction_velocity_[i]);
-    debug_.friction_average_velocity_rad_s = sum / config_.friction_count;
-    const float target = config_.friction_target_velocity_rad_s;
-    debug_.friction_velocity_drop_rad_s = target - debug_.friction_average_velocity_rad_s;
+    debug_.friction_average_velocity_rpm = sum / config_.friction_count;
+    float target_sum = 0.0f;
+    for (std::size_t i = 0; i < config_.friction_count; ++i)
+      target_sum += config_.friction_target_rpm[i];
+    const float target = target_sum / config_.friction_count;
+    debug_.friction_velocity_drop_rpm = target - debug_.friction_average_velocity_rpm;
     if (debug_.running_state == RunningState::kIdle) {
       shot_detect_ready_ = false;
       return;
     }
     if (!shot_detect_ready_) {
-      if (debug_.friction_average_velocity_rad_s >= target * config_.friction_ready_ratio)
+      bool ready = true;
+      for (std::size_t i = 0; i < config_.friction_count; ++i)
+        if (fabsf(friction_velocity_[i]) <
+            config_.friction_target_rpm[i] * config_.friction_ready_ratio) ready = false;
+      if (ready)
         shot_detect_ready_ = true;
       return;
     }
-    if (debug_.friction_velocity_drop_rad_s > config_.shot_detect_velocity_drop_rad_s) {
+    if (debug_.friction_velocity_drop_rpm > config_.shot_detect_velocity_drop_rpm) {
       if (!shot_drop_pending_) {
         shot_drop_pending_ = true;
         shot_drop_since_s_ = now_s_;
@@ -591,11 +602,9 @@ class Shoot final {
 
   bool StageFriction(bool enabled) {
     for (std::size_t i = 0; i < config_.friction_count; ++i) {
-      const auto raw = ApplyFilter(friction_input_[i], feedback_.friction[i].velocity_rad_s);
+      const auto raw = ApplyFilter(friction_input_[i], feedback_.friction[i].velocity_rpm);
       friction_velocity_[i] = raw;
-      const uint8_t level = config_.friction_level[i];
-      const float target = enabled ? config_.friction_target_velocity_rad_s *
-          config_.level_velocity_ratio[level - 1] : 0.0f;
+      const float target = enabled ? config_.friction_target_rpm[i] : 0.0f;
       MrPidStep step = MrPid_Update(&friction_pid_[i], target, raw, 0, dt_s_);
       if (!step.valid) return false;
       const float torque = ApplyFilter(friction_output_[i], step.output);

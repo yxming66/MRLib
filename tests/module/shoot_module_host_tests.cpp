@@ -21,6 +21,7 @@ class FakeMotor final : public MotorDevice {
   float PeakTorqueNm() const override { return peak_torque; }
   float MaxVelocityRadS() const override { return max_velocity; }
   float CurrentA() const override { return current_a; }
+  float VelocityRpm() const override { return velocity_rpm; }
 
   void SetOnline(uint32_t timestamp) {
     state.online = true;
@@ -33,6 +34,7 @@ class FakeMotor final : public MotorDevice {
   int8_t register_result = DEVICE_OK, update_result = DEVICE_OK;
   int8_t set_result = DEVICE_OK, commit_result = DEVICE_OK;
   float peak_torque = 6.0f, max_velocity = 50.0f, current_a = 0.0f;
+  float velocity_rpm = 0.0f;
   float torque_command = 0.0f;
   unsigned register_count = 0, enable_count = 0, commit_count = 0;
   unsigned clear_count = 0, relax_count = 0;
@@ -49,9 +51,7 @@ MrPidConfig Pid(float p, float output_limit = 0.0f) {
 Config MakeConfig() {
   Config c{};
   c.friction_count = 2;
-  c.friction_level = {1, 1};
-  c.level_velocity_ratio = {1.0f, 1.0f};
-  c.friction_target_velocity_rad_s = 100.0f;
+  c.friction_target_rpm = {100.0f, 100.0f};
   c.friction_pid = Pid(0.1f);
   c.trigger_teeth_per_revolution = 8;
   c.trigger_max_velocity_rad_s = 10.0f;
@@ -89,6 +89,21 @@ void TestRegistrationAndSafeOutput() {
   Feed(shoot, a, b, t, 100);
   assert(shoot.Update(0.002f, 102, {Mode::kSafe, false, false}) == Status::kOk);
   assert(a.torque_command == 0 && b.torque_command == 0 && t.torque_command == 0);
+}
+
+void TestIndependentFrictionRpmTargets() {
+  FakeMotor a, b, t;
+  Shoot shoot;
+  auto config = MakeConfig();
+  config.friction_target_rpm = {100.0f, 200.0f};
+  config.friction_pid = Pid(0.01f);
+  a.SetOnline(100); b.SetOnline(100); t.SetOnline(100);
+  assert(shoot.Register(config, MakeDevices(a, b, t)) == Status::kOk);
+  assert(shoot.Enable(100) == Status::kOk);
+  Feed(shoot, a, b, t, 100);
+  assert(shoot.Update(0.002f, 102, {Mode::kContinuous, true, false}) == Status::kOk);
+  assert(std::fabs(a.torque_command - 1.0f) < 1.0e-4f);
+  assert(std::fabs(b.torque_command - 2.0f) < 1.0e-4f);
 }
 
 void TestInvalidMotorLimitsRejected() {
@@ -221,6 +236,7 @@ void TestMotorAdapterUsesConfiguredOutputAxis() {
 
 int main() {
   TestRegistrationAndSafeOutput();
+  TestIndependentFrictionRpmTargets();
   TestInvalidMotorLimitsRejected();
   TestFeedStepAndHeatFallback();
   TestStaleFeedbackAndDeviceFailure();
