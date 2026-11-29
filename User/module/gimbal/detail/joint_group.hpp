@@ -89,14 +89,20 @@ class JointGroup final {
     return ReadFeedback();
   }
 
-  Status WriteOutput(const Angles& target) {
+  Status WriteOutput(const Angles& target, const Angles& velocity = {}) {
     if (lifecycle_ != Lifecycle::kEnabled || !feedback_.valid) return Status::kInvalidState;
-    if (!AreFinite(target)) return Fault(Status::kInvalidArgument, DEVICE_ERR);
+    if (!AreFinite(target) || !AreFinite(velocity))
+      return Fault(Status::kInvalidArgument, DEVICE_ERR);
     // Software limits constrain commands; crossing a limit does not relax motors.
     const auto bounded = ClampAngles(target);
     for (std::size_t i = 0; i < AxisCount; ++i) {
       const auto& gains = config_.gains[i];
-      const int8_t result = config_.axes[i]->SetMIT(bounded[i], 0.0f, gains.kp, gains.kd, 0.0f);
+      float target_velocity = velocity[i];
+      if ((bounded[i] <= config_.limits[i].min_rad && target_velocity < 0.0f) ||
+          (bounded[i] >= config_.limits[i].max_rad && target_velocity > 0.0f))
+        target_velocity = 0.0f;
+      const int8_t result = config_.axes[i]->SetMIT(
+          bounded[i], target_velocity, gains.kp, gains.kd, 0.0f);
       if (result != DEVICE_OK) return Fault(Status::kDeviceError, result);
     }
     for (auto* axis : config_.axes) {

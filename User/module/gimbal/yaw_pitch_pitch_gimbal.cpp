@@ -74,6 +74,14 @@ Status YawPitchPitchGimbal::SetTarget(const Target& target) {
   return Status::kOk;
 }
 
+Status YawPitchPitchGimbal::SetTargetVelocity(
+    const std::array<float, 3>& velocity_rad_s) {
+  if (lifecycle() != Lifecycle::kEnabled) return Status::kInvalidState;
+  if (!joints_.AreFinite(velocity_rad_s)) return Status::kInvalidArgument;
+  target_velocity_rad_s_ = velocity_rad_s;
+  return Status::kOk;
+}
+
 float YawPitchPitchGimbal::PostureAngle() const {
   switch (mode_) {
     case Mode::kLowFire: return config_.low_fire_pitch1_rad;
@@ -99,7 +107,8 @@ Status YawPitchPitchGimbal::Update(float dt_s) {
   if (result != Status::kOk) return result;
   if (transition_requested_) BeginTransition();
   if (stage_ == Stage::kWorking)
-    return joints_.WriteOutput({target_.yaw_rad, PostureAngle(), target_.pitch2_rad});
+    return joints_.WriteOutput({target_.yaw_rad, PostureAngle(), target_.pitch2_rad},
+                               target_velocity_rad_s_);
   if (stage_ == Stage::kFolded)
     return joints_.WriteOutput({0.0f, 0.0f, 0.0f});
   if (mode_ == Mode::kFolded) return UpdateFold(dt_s);

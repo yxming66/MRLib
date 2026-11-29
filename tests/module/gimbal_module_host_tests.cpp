@@ -15,7 +15,7 @@ struct FakeActuator final : mr::IActuator {
   int registered = 0, enabled = 0, relaxed = 0, commits = 0, writes = 0;
   bool pending = false;
   mr::ActuatorState state{0, 0, 0, true};
-  float target = 0, kp = 0, kd = 0;
+  float target = 0, target_velocity = 0, kp = 0, kd = 0;
   int8_t Register() override { ++registered; return register_result; }
   int8_t Enable() override { ++enabled; return enable_result; }
   int8_t Update() override { return update_result; }
@@ -24,8 +24,9 @@ struct FakeActuator final : mr::IActuator {
   int8_t CommitControl() override { ++commits; pending = false; return commit_result; }
   bool HasPendingControl() const override { return pending; }
   void ClearPendingControl() override { pending = false; }
-  int8_t SetMIT(float position, float, float p, float d, float) override {
-    ++writes; target = position; kp = p; kd = d; pending = true; return set_result;
+  int8_t SetMIT(float position, float velocity, float p, float d, float) override {
+    ++writes; target = position; target_velocity = velocity;
+    kp = p; kd = d; pending = true; return set_result;
   }
   int8_t SetTorque(float) override { return DEVICE_ERR_UNSUPPORTED; }
   mr::ActuatorState GetState() const override { return state; }
@@ -141,6 +142,11 @@ void TestThreeAxisModes() {
   finish(YawPitchPitchGimbal::Stage::kWorking);
   assert(Near(p1.target, config.high_fire_pitch1_rad));
   assert(Near(p2.target, config.high_fire_pitch1_rad));
+  assert(gimbal.SetTargetVelocity({1.25f, 0.0f, -0.75f}) == Status::kOk);
+  tick();
+  assert(Near(yaw.target_velocity, 1.25f));
+  assert(Near(p1.target_velocity, 0.0f));
+  assert(Near(p2.target_velocity, -0.75f));
   // Mode changes mid-motion restart from feedback, not old trajectory state.
   assert(gimbal.SetMode(YawPitchPitchGimbal::Mode::kLowFire) == Status::kOk);
   for (int i = 0; i < 30; ++i) tick();
