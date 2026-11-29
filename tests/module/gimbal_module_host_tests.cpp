@@ -152,6 +152,32 @@ void TestThreeAxisModes() {
   assert(gimbal.stage() == YawPitchPitchGimbal::Stage::kInactive);
 }
 
+void TestVisionPitchTracksDuringPostureTransition() {
+  FakeActuator yaw, p1, p2;
+  YawPitchPitchGimbal gimbal;
+  const auto config = ThreeConfig(yaw, p1, p2);
+  assert(gimbal.Register(config) == Status::kOk);
+  assert(gimbal.Enable() == Status::kOk);
+  auto tick = [&]() {
+    yaw.state.position = yaw.target;
+    p1.state.position = p1.target;
+    p2.state.position = p2.target;
+    assert(gimbal.Update(0.01f) == Status::kOk);
+  };
+  for (int i = 0; i < 1000 && gimbal.stage() != YawPitchPitchGimbal::Stage::kFolded; ++i)
+    tick();
+  assert(gimbal.stage() == YawPitchPitchGimbal::Stage::kFolded);
+
+  assert(gimbal.SetMode(YawPitchPitchGimbal::Mode::kHighFire) == Status::kOk);
+  gimbal.SetPitch2TransitionControl(true);
+  assert(gimbal.SetTarget({0.2f, 0.0f, 0.4f}) == Status::kOk);
+  tick();
+  assert(gimbal.stage() == YawPitchPitchGimbal::Stage::kLeveling);
+  assert(Near(yaw.target, 0.2f));
+  assert(p1.target > 0.0f);
+  assert(Near(p2.target, 0.4f));
+}
+
 void TestFoldYawAndLevelThenPitchZero() {
   FakeActuator yaw, p1, p2;
   yaw.state.position = 0.3f;
@@ -322,6 +348,7 @@ int main() {
   static_assert(!std::is_copy_constructible_v<mr::module::gimbal::YawPitchPitchGimbal>);
   TestTwoAxis();
   TestThreeAxisModes();
+  TestVisionPitchTracksDuringPostureTransition();
   TestFoldYawAndLevelThenPitchZero();
   TestTransitionRequiresFeedbackAndSettling();
   TestConfiguration();

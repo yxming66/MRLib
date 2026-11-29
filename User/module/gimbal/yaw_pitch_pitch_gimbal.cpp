@@ -147,6 +147,21 @@ Status YawPitchPitchGimbal::UpdateTransition(float dt_s) {
   const auto& actual = feedback().angles;
   const float goal = PostureAngle();
   transition_command_[0] = target_.yaw_rad;
+  if (pitch2_transition_control_) {
+    // Vision owns pitch2 during posture changes; move both pitch joints
+    // concurrently instead of waiting for leveling and settling.
+    transition_command_[1] = Approach(transition_command_[1], goal,
+                                        config_.posture_speed_rad_s * dt_s);
+    transition_command_[2] = target_.pitch2_rad;
+    const bool at_posture = std::fabs(actual[1] - goal) <= config_.position_tolerance_rad;
+    settled_s_ = at_posture ? settled_s_ + dt_s : 0.0f;
+    if (settled_s_ >= config_.settle_time_s) {
+      target_.pitch1_rad = goal;
+      transition_command_[1] = goal;
+      stage_ = Stage::kWorking;
+    }
+    return joints_.WriteOutput(transition_command_);
+  }
   if (stage_ == Stage::kLeveling) {
     // Hold pitch1 until the head has returned to horizontal before work motion.
     transition_command_[2] = Approach(transition_command_[2], actual[1],

@@ -32,6 +32,8 @@ class YawPitchPitchGimbal final {
   Status Disable();
   Status SetMode(Mode mode);
   Status SetTarget(const Target& target);
+  // Lets an external aim target drive pitch2 while pitch1 changes posture.
+  void SetPitch2TransitionControl(bool enabled) { pitch2_transition_control_ = enabled; }
   // Samples feedback, executes the selected mode, and commits actuator output.
   Status Update(float dt_s);
 
@@ -60,6 +62,7 @@ class YawPitchPitchGimbal final {
   Mode mode_ = Mode::kFolded;
   Stage stage_ = Stage::kInactive;
   bool transition_requested_ = false;
+  bool pitch2_transition_control_ = false;
   std::array<float, 3> transition_command_{};
   float settled_s_ = 0.0f;
 };
