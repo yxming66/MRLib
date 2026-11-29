@@ -174,8 +174,22 @@ void TestVisionPitchTracksDuringPostureTransition() {
   tick();
   assert(gimbal.stage() == YawPitchPitchGimbal::Stage::kLeveling);
   assert(Near(yaw.target, 0.2f));
-  assert(p1.target > 0.0f);
-  assert(Near(p2.target, 0.4f));
+  const float max_transition_step = config.posture_speed_rad_s * 0.01f;
+  assert(p1.target > 0.0f && p1.target <= max_transition_step + 1.0e-5f);
+  assert(p2.target > 0.0f && p2.target <= max_transition_step + 1.0e-5f);
+
+  const float previous_p2_target = p2.target;
+  assert(gimbal.SetTarget({0.2f, 0.0f, 0.5f}) == Status::kOk);
+  tick();
+  assert(p2.target > previous_p2_target && p2.target < 0.5f);
+  assert(p2.target - previous_p2_target <= max_transition_step + 1.0e-5f);
+
+  for (int i = 0; i < 1000 && !gimbal.pitch2_control_ready(); ++i) tick();
+  assert(gimbal.pitch2_control_ready());
+  assert(gimbal.SetTarget({0.9f, 0.0f, 0.8f}) == Status::kOk);
+  tick();
+  assert(Near(yaw.target, 0.9f));
+  assert(Near(p2.target, 0.8f));
 }
 
 void TestFoldYawAndLevelThenPitchZero() {

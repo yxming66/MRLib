@@ -152,7 +152,8 @@ Status YawPitchPitchGimbal::UpdateTransition(float dt_s) {
     // concurrently instead of waiting for leveling and settling.
     transition_command_[1] = Approach(transition_command_[1], goal,
                                         config_.posture_speed_rad_s * dt_s);
-    transition_command_[2] = target_.pitch2_rad;
+    transition_command_[2] = Approach(transition_command_[2], target_.pitch2_rad,
+                                      config_.posture_speed_rad_s * dt_s);
     const bool at_posture = std::fabs(actual[1] - goal) <= config_.position_tolerance_rad;
     settled_s_ = at_posture ? settled_s_ + dt_s : 0.0f;
     if (settled_s_ >= config_.settle_time_s) {

@@ -29,8 +29,10 @@ Moving 中 pitch1、pitch2 以相同的 posture_speed_rad_s 各自移向姿态�
 实测角超出软件限位不触发失能；有限的目标角超限时截到边界继续输出。
 因此补偿角被截断时可能无法调平，此时保持使能并等待到位条件满足。
 
-pitch2_control_ready() 仅在 Working 为 true。过渡时忽略 pitch2 输入；到位时目标
-重置为水平补偿角，项目的摇杆积分也应在 ready=false 时暂停。高低位切换与中途
+pitch2_control_ready() 仅在 Working 为 true。默认过渡期间忽略 pitch2 输入；启用
+SetPitch2TransitionControl 时，pitch2 在过渡期间追踪外部目标，目标变化受 posture_speed_rad_s
+限速。进入 Working 后，yaw 与 pitch2 在每个控制周期同时接收目标，不等待另一轴到位。
+手动控制的摇杆积分也应在 ready=false 时暂停。高低位切换与中途
 反向收折都重新调平。Folded 时忽略全部运动输入。Target.pitch1_rad 字段保留用于
 完整关节目标结构及限位检查，实际 pitch1 输出始终由所选姿态决定。
 
