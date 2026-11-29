@@ -279,21 +279,26 @@ class Shoot final {
       }
       return Status::kOk;
     }
-    if (!ready) {
+    if (command.mode == Mode::kSafe) {
+      if (debug_.mode != Mode::kSafe) {
+        debug_.trigger_target_position_rad = TriggerDiskPosition();
+        ResetControllers();
+      }
       debug_.running_state = RunningState::kIdle;
       debug_.shots_remaining = 0;
-      debug_.trigger_target_position_rad = TriggerDiskPosition();
-      ResetControllers();
-    }
-    if (command.mode == Mode::kSafe) {
-      for (std::size_t i = 0; i < config_.friction_count; ++i)
-        if (!StageTorque(*devices_.friction[i], 0.0f)) return DeviceFailure();
-      if (!StageTorque(*devices_.trigger, 0.0f)) return DeviceFailure();
+      if (!StageFriction(false) || !StageTrigger(debug_.trigger_target_position_rad))
+        return DeviceFailure();
       debug_.mode = Mode::kSafe;
       jam_state_ = JamState::kNormal;
       debug_.jam_state = JamState::kNormal;
       last_fire_ = command.fire;
       return Status::kOk;
+    }
+    if (!ready) {
+      debug_.running_state = RunningState::kIdle;
+      debug_.shots_remaining = 0;
+      debug_.trigger_target_position_rad = TriggerDiskPosition();
+      ResetControllers();
     }
 
     const bool rising = ready && !last_fire_ && command.fire;

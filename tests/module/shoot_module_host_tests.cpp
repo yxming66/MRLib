@@ -87,8 +87,40 @@ void TestRegistrationAndSafeOutput() {
   assert(a.register_count == 1 && b.register_count == 1 && t.register_count == 1);
   assert(shoot.Enable(100) == Status::kOk);
   Feed(shoot, a, b, t, 100);
-  assert(shoot.Update(0.002f, 102, {Mode::kSafe, false, false}) == Status::kOk);
-  assert(a.torque_command == 0 && b.torque_command == 0 && t.torque_command == 0);
+  t.state.position_rad = 0.7f;
+  Feed(shoot, a, b, t, 102);
+  assert(shoot.Update(0.002f, 102, {Mode::kContinuous, true, false}) == Status::kOk);
+  t.state.position_rad = 0.4f;
+  a.velocity_rpm = 300.0f;
+  b.velocity_rpm = 250.0f;
+  Feed(shoot, a, b, t, 104);
+  assert(shoot.Update(0.002f, 104, {Mode::kSafe, false, false}) == Status::kOk);
+  assert(std::fabs(shoot.debug().trigger_target_position_rad - 0.4f) < 1.0e-5f);
+  assert(a.torque_command < 0.0f && b.torque_command < 0.0f);
+  assert(std::fabs(t.torque_command) < 1.0e-5f);
+  t.state.position_rad = 0.3f;
+  a.velocity_rpm = 200.0f;
+  b.velocity_rpm = 200.0f;
+  Feed(shoot, a, b, t, 106);
+  assert(shoot.Update(0.002f, 106, {Mode::kSafe, false, false}) == Status::kOk);
+  assert(std::fabs(shoot.debug().trigger_target_position_rad - 0.4f) < 1.0e-5f);
+  assert(a.torque_command < 0.0f && b.torque_command < 0.0f);
+  assert(t.torque_command > 0.0f);
+}
+
+void TestIndependentFrictionRpmTargets() {
+  FakeMotor a, b, t;
+  Shoot shoot;
+  auto config = MakeConfig();
+  config.friction_target_rpm = {100.0f, 200.0f};
+  config.friction_pid = Pid(0.01f);
+  a.SetOnline(100); b.SetOnline(100); t.SetOnline(100);
+  assert(shoot.Register(config, MakeDevices(a, b, t)) == Status::kOk);
+  assert(shoot.Enable(100) == Status::kOk);
+  Feed(shoot, a, b, t, 100);
+  assert(shoot.Update(0.002f, 102, {Mode::kContinuous, true, false}) == Status::kOk);
+  assert(std::fabs(a.torque_command - 1.0f) < 1.0e-4f);
+  assert(std::fabs(b.torque_command - 2.0f) < 1.0e-4f);
 }
 
 void TestIndependentFrictionRpmTargets() {
