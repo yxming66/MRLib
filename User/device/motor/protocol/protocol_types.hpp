@@ -10,7 +10,7 @@ namespace mr::motor {
 
 enum class RmModule : uint8_t { M2006 = 0, M3508 = 1, Gm6020 = 2 };
 enum class DmModule : uint8_t {
-    J10010, J10010L, J10422P, J3507, J4310, J4310P, J4340, J4340P,
+    J10010, J10010L, J10422P, J3507, J4310V1_1, J4310V1_2, J4310P, J4340, J4340P,
     J6006, J6248P, J8006, J8009, J8009P, H3510
 };
 enum class LzModule : uint8_t { Rso0, Rso1, Rso2, Rso3, Rso4, Rso5, Rso6 };

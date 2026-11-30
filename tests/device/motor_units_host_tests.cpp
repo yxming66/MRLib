@@ -98,7 +98,7 @@ void TestDmInvalidFeedbackTimeout() {
   c.can_id = 1;
   c.master_id = 0x301;
   c.feedback_timeout_ms = 20;
-  DmJ4310Motor motor(c);
+  DmJ4310V1_2Motor motor(c);
   assert(motor.Register() == 0);
 
   auto good = DmFeedback(c.master_id);
@@ -175,21 +175,21 @@ void TestOwnership() {
   c.can_id = 1;
   c.master_id = 0x301;
   {
-    DmJ4310Motor first(c);
+    DmJ4310V1_2Motor first(c);
     assert(first.Register() == 0);
-    DmJ4310Motor duplicate(c);
+    DmJ4310V1_2Motor duplicate(c);
     assert(duplicate.Register() != 0);
     c.can_id = 2;
-    DmJ4310Motor duplicate_rx(c);
+    DmJ4310V1_2Motor duplicate_rx(c);
     assert(duplicate_rx.Register() != 0);
     c.can_id = 1;
     c.master_id = 0x302;
-    DmJ4310Motor duplicate_tx(c);
+    DmJ4310V1_2Motor duplicate_tx(c);
     assert(duplicate_tx.Register() != 0);
   }
   c.can_id = 1;
   c.master_id = 0x301;
-  DmJ4310Motor replacement(c);
+  DmJ4310V1_2Motor replacement(c);
   assert(replacement.Register() == 0);
   MotorInstanceConfig<MotorKind::LZ> l;
   l.port = &port;
@@ -215,11 +215,11 @@ void TestOwnership() {
   assert(duplicate_group.Register() != 0);
   FakeCanPort other_port;
   c.port = &other_port;
-  DmJ4310Motor same_address_other_bus(c);
+  DmJ4310V1_2Motor same_address_other_bus(c);
   assert(same_address_other_bus.Register() == 0);
   c.can_id = 2;
   c.mit_position_range_rad = std::numeric_limits<float>::quiet_NaN();
-  DmJ4310Motor invalid(c);
+  DmJ4310V1_2Motor invalid(c);
   assert(invalid.Register() != 0);
 }
 void TestRegistrationRollbackAndCapacity() {
@@ -228,11 +228,11 @@ void TestRegistrationRollbackAndCapacity() {
   c.port = &port;
   c.can_id = 1;
   c.master_id = 0x301;
-  DmJ4310Motor failed(c);
+  DmJ4310V1_2Motor failed(c);
   port.fail_registration = true;
   assert(failed.Register() != 0);
   port.fail_registration = false;
-  DmJ4310Motor succeeding(c);
+  DmJ4310V1_2Motor succeeding(c);
   assert(succeeding.Register() == 0);  // Failed subscription released all claims.
   FakeCanPort capacity;
   int owner_a = 0, owner_b = 0;
@@ -305,9 +305,9 @@ static void TestH7MotorAssembly() {
   assert(m2.Register() == DEVICE_OK && m3.Register() == DEVICE_OK);
   auto old = app::JointConfig(port, 0);
   old.can_id = 1;  // reserves 0x201, already owned by m0.
-  DmJ4310Motor conflict(old);
+  DmJ4310V1_2Motor conflict(old);
   assert(conflict.Register() != DEVICE_OK);
-  DmJ4310Motor d0(app::JointConfig(port, 0)), d1(app::JointConfig(port, 1)),
+  DmJ4310V1_2Motor d0(app::JointConfig(port, 0)), d1(app::JointConfig(port, 1)),
       d2(app::JointConfig(port, 2));
   assert(d0.Register() == DEVICE_OK && d1.Register() == DEVICE_OK && d2.Register() == DEVICE_OK);
   assert(port.sent.empty());  // registration never enables a motor.

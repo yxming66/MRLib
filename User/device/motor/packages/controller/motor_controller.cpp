@@ -599,7 +599,8 @@ float MotorControllerT<MotorType>::UpdateControlDt() {
     return cntlr::SanitizeDt(control_timer_.Update(), control_dt_fallback_s_);
 }
 
-template class MotorControllerT<mr::motor::DmJ4310Motor>;
+template class MotorControllerT<mr::motor::DmJ4310V1_1Motor>;
+template class MotorControllerT<mr::motor::DmJ4310V1_2Motor>;
 template class MotorControllerT<mr::motor::DmJ4310PMotor>;
 template class MotorControllerT<mr::motor::DmJ4340Motor>;
 template class MotorControllerT<mr::motor::LzRso3Motor>;

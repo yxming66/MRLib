@@ -8,7 +8,7 @@ int main() {
   MotorState dm_state, lz_state;
   MotorInstanceConfig<MotorKind::DM> dm_config;
   dm_config.port=&port; dm_config.master_id=0x101; dm_config.can_id=1;
-  MotorProtocol<MotorKind::DM,MotorModel::J4310> dm(dm_config,kDirectDriveInstall,dm_state,DmModule::J4310);
+  MotorProtocol<MotorKind::DM,MotorModel::J4310V1_2> dm(dm_config,kDirectDriveInstall,dm_state,DmModule::J4310V1_2);
   MotorInstanceConfig<MotorKind::LZ> lz_config;
   lz_config.port=&port; lz_config.motor_id=3; lz_config.host_id=0xfd;
   MotorProtocol<MotorKind::LZ,MotorModel::RSO3> lz(lz_config,kDirectDriveInstall,lz_state,LzModule::Rso3);

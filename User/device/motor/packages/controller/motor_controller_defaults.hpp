@@ -252,7 +252,7 @@ struct MotorControllerDefaults<DmJ3507Motor> {
 };
 
 template <>
-struct MotorControllerDefaults<DmJ4310Motor> {
+struct MotorControllerDefaults<DmJ4310V1_2Motor> {
     static inline constexpr KPID_Params_t kVelocityPid{
         0.0f,
         0.0f,
@@ -285,6 +285,9 @@ struct MotorControllerDefaults<DmJ4310Motor> {
         );
     }
 };
+
+template <>
+struct MotorControllerDefaults<DmJ4310V1_1Motor> : MotorControllerDefaults<DmJ4310V1_2Motor> {};
 
 template <>
 struct MotorControllerDefaults<DmJ4310PMotor> {

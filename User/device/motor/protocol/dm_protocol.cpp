@@ -292,7 +292,7 @@ int8_t MotorProtocol<MotorKind::DM, M>::ClearFault() {
 #define INSTANTIATE(M) template class MotorProtocol<MotorKind::DM, M>;
 INSTANTIATE(MotorModel::J10010)
 INSTANTIATE(MotorModel::J10010L) INSTANTIATE(MotorModel::J10422P) INSTANTIATE(MotorModel::J3507)
-    INSTANTIATE(MotorModel::J4310) INSTANTIATE(MotorModel::J4310P) INSTANTIATE(MotorModel::J4340)
+    INSTANTIATE(MotorModel::J4310V1_1) INSTANTIATE(MotorModel::J4310V1_2) INSTANTIATE(MotorModel::J4310P) INSTANTIATE(MotorModel::J4340)
         INSTANTIATE(MotorModel::J4340P) INSTANTIATE(MotorModel::J6006)
             INSTANTIATE(MotorModel::J6248P) INSTANTIATE(MotorModel::J8006)
                 INSTANTIATE(MotorModel::J8009) INSTANTIATE(MotorModel::J8009P)

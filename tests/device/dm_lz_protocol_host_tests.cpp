@@ -37,7 +37,7 @@ void Expect(bool condition, const char* message) {
 }
 
 using DmProtocol = mr::motor::MotorProtocol<mr::motor::MotorKind::DM,
-                                             mr::motor::MotorModel::J4310>;
+                                             mr::motor::MotorModel::J4310V1_2>;
 using LzProtocol = mr::motor::MotorProtocol<mr::motor::MotorKind::LZ,
                                              mr::motor::MotorModel::RSO3>;
 
@@ -48,7 +48,7 @@ DmProtocol MakeDmProtocol(uint16_t master_id, uint16_t can_id,
   config.master_id = master_id;
   config.can_id = can_id;
   return DmProtocol(config, mr::motor::kDirectDriveInstall, *state,
-                    mr::motor::DmModule::J4310);
+                    mr::motor::DmModule::J4310V1_2);
 }
 
 LzProtocol MakeLzProtocol(mr::motor::MotorState* state) {

@@ -42,7 +42,9 @@ struct MotorModelValid<MotorKind::DM, MotorModel::J10422P> : std::true_type {};
 template <>
 struct MotorModelValid<MotorKind::DM, MotorModel::J3507> : std::true_type {};
 template <>
-struct MotorModelValid<MotorKind::DM, MotorModel::J4310> : std::true_type {};
+struct MotorModelValid<MotorKind::DM, MotorModel::J4310V1_1> : std::true_type {};
+template <>
+struct MotorModelValid<MotorKind::DM, MotorModel::J4310V1_2> : std::true_type {};
 template <>
 struct MotorModelValid<MotorKind::DM, MotorModel::J4310P> : std::true_type {};
 template <>
@@ -79,7 +81,7 @@ struct MotorModelValid<MotorKind::LZ, MotorModel::RSO6> : std::true_type {};
 template <MotorKind KindValue, MotorModel ModelValue>
 struct MotorTraitsBase {
     static constexpr MotorKind kKind = KindValue;                    // 电机种类（协议类别），如 RM / DM / LZ。
-    static constexpr MotorModel kModel = ModelValue;                // 电机型号，如 M3508 / J4310 / RSO3。
+    static constexpr MotorModel kModel = ModelValue;                // 电机型号，如 M3508 / J4310V1_2 / RSO3。
     static constexpr float kGearRatio = 1.0f;                       // 电机内部减速比；输出轴物理量换算时会与外部减速比共同参与计算，无减速时为 1.0。
     static constexpr bool kSupportsMit = false;                     // 是否支持 MIT（位置/速度/Kp/Kd/前馈力矩）复合控制接口。
     static constexpr bool kSupportsTorque = false;                  // 是否支持力矩/电流控制接口。
@@ -307,7 +309,30 @@ struct MotorTraits<MotorKind::DM, MotorModel::J3507> : DmJointMotorTraits<MotorM
 };
 
 template <>
-struct MotorTraits<MotorKind::DM, MotorModel::J4310> : DmJointMotorTraits<MotorModel::J4310, DmModule::J4310> {
+struct MotorTraits<MotorKind::DM, MotorModel::J4310V1_1> : DmJointMotorTraits<MotorModel::J4310V1_1, DmModule::J4310V1_1> {
+    static constexpr float kRatedVoltage = 24.0f;
+    static constexpr float kMaxSupplyVoltage = 48.0f;
+    static constexpr float kMaxTorque = 7.0f;
+    static constexpr float kMaxVelocity = MotorTraitsRpmToRadPerSec(200.0f);
+    static constexpr float kRecommendedCurrent = 3.1f;
+    static constexpr float kRatedCurrent = 4.9f;
+    static constexpr float kPeakCurrent = 20.0f;
+    static constexpr float kRatedSupplyCurrent = 3.1f;
+    static constexpr float kPeakSupplyCurrent = 16.5f;
+    static constexpr float kRecommendedVelocity = MotorTraitsRpmToRadPerSec(120.0f);
+    static constexpr float kRatedVelocity = MotorTraitsRpmToRadPerSec(120.0f);
+    static constexpr float kNoLoadVelocity = MotorTraitsRpmToRadPerSec(200.0f);
+    static constexpr float kRatedTorque = 3.5f;
+    static constexpr float kPeakTorque = 7.0f;
+    static constexpr float kTorqueConstant = 3.5f / 4.9f / 10.0f;
+    static constexpr float kReducerRatio = 10.0f;
+    static constexpr uint32_t kEncoderCpr = MotorTraitsEncoderCprFromBits(16);
+    static constexpr const char* kName = "DM-J4310V1_1-2EC-V1.1-24V";
+};
+
+
+template <>
+struct MotorTraits<MotorKind::DM, MotorModel::J4310V1_2> : DmJointMotorTraits<MotorModel::J4310V1_2, DmModule::J4310V1_2> {
     static constexpr float kRatedVoltage = 24.0f;
     static constexpr float kMaxSupplyVoltage = 48.0f;
     static constexpr float kMaxTorque = 12.5f;
@@ -325,7 +350,7 @@ struct MotorTraits<MotorKind::DM, MotorModel::J4310> : DmJointMotorTraits<MotorM
     static constexpr float kTorqueConstant = 3.5f / 4.9f / 10.0f;
     static constexpr float kReducerRatio = 10.0f;
     static constexpr uint32_t kEncoderCpr = MotorTraitsEncoderCprFromBits(16);
-    static constexpr const char* kName = "DM-J4310-2EC-V1.2-24V";
+    static constexpr const char* kName = "DM-J4310V1_2-2EC-V1.2-24V";
 };
 
 template <>

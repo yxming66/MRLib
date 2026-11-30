@@ -70,10 +70,11 @@ class MotorActuatorAdapter final : public IActuator {
   MotorType* motor_ = nullptr;
 };
 
-using DmJ4310Actuator = MotorActuatorAdapter<mr::motor::DmJ4310Motor>;
+using DmJ4310V1_1Actuator = MotorActuatorAdapter<mr::motor::DmJ4310V1_1Motor>;
+using DmJ4310V1_2Actuator = MotorActuatorAdapter<mr::motor::DmJ4310V1_2Motor>;
 using DmJ4310PActuator = MotorActuatorAdapter<mr::motor::DmJ4310PMotor>;
 using DmJ4340Actuator = MotorActuatorAdapter<mr::motor::DmJ4340Motor>;
-using DmActuator = DmJ4310Actuator;
+using DmActuator = DmJ4310V1_2Actuator;
 using LzActuator = MotorActuatorAdapter<mr::motor::LzRso3Motor>;
 
 }  // namespace mr

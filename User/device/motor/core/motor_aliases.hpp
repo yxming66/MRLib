@@ -1,10 +1,10 @@
 #pragma once
 
-// 常用型号别名。使用方式：直接声明 RmM3508Motor、DmJ4310Motor 等类型，
+// 常用型号别名。使用方式：直接声明 RmM3508Motor、DmJ4310V1_2Motor 等类型，
 // 其生命周期和调用顺序与 MotorT 相同。
 
 // 提供常用具体电机类型别名。
-// 便于上层直接书写 RmM3508Motor / DmJ4310Motor 等类型名。
+// 便于上层直接书写 RmM3508Motor / DmJ4310V1_2Motor 等类型名。
 
 #include "device/motor/core/motor_t.hpp"
 
@@ -18,7 +18,8 @@ using DmJ10010Motor = MotorT<MotorKind::DM, MotorModel::J10010>;
 using DmJ10010LMotor = MotorT<MotorKind::DM, MotorModel::J10010L>;
 using DmJ10422PMotor = MotorT<MotorKind::DM, MotorModel::J10422P>;
 using DmJ3507Motor = MotorT<MotorKind::DM, MotorModel::J3507>;
-using DmJ4310Motor = MotorT<MotorKind::DM, MotorModel::J4310>;
+using DmJ4310V1_1Motor = MotorT<MotorKind::DM, MotorModel::J4310V1_1>;
+using DmJ4310V1_2Motor = MotorT<MotorKind::DM, MotorModel::J4310V1_2>;
 using DmJ4310PMotor = MotorT<MotorKind::DM, MotorModel::J4310P>;
 using DmJ4340Motor = MotorT<MotorKind::DM, MotorModel::J4340>;
 using DmJ4340PMotor = MotorT<MotorKind::DM, MotorModel::J4340P>;
