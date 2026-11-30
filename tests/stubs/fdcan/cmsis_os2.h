@@ -3,7 +3,7 @@
 #include <stddef.h>
 typedef void* osMutexId_t;
 typedef void* osMessageQueueId_t;
-typedef enum { osOK, osError = -1 } osStatus_t;
+typedef enum { osOK, osError = -1, osErrorResource = -3 } osStatus_t;
 typedef enum { osKernelInactive, osKernelRunning } osKernelState_t;
 #define osWaitForever UINT32_MAX
 osKernelState_t osKernelGetState(void);

@@ -813,7 +813,12 @@ int8_t BSP_FDCAN_GetLatestMessage(BSP_FDCAN_t fdcan, uint32_t can_id, BSP_FDCAN_
     if (!inited) return BSP_ERR_INITED;
     if (msg == NULL) return BSP_ERR_NULL;
   (void)BSP_FDCAN_RecoverIfNeeded(fdcan, false);
-    BSP_FDCAN_QueueNode_t *node = BSP_FDCAN_FindNodeNoWait(fdcan, can_id);
+    const osStatus_t lock_status = osMutexAcquire(queue_mutex, 0u);
+    // A busy lookup must not report that the CAN ID was never registered.
+    if (lock_status == osErrorResource) return BSP_ERR_TIMEOUT;
+    if (lock_status != osOK) return BSP_ERR_NO_DEV;
+    BSP_FDCAN_QueueNode_t *node = BSP_FDCAN_FindNode(fdcan, can_id);
+    osMutexRelease(queue_mutex);
     if (node == NULL) return BSP_ERR_NO_DEV;
     if (node->latest_only) {
         const uint32_t token = __get_PRIMASK();

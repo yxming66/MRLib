@@ -60,8 +60,9 @@ class BspCanPort final : public motor::CanPort {
     BSP_CAN_Message_t native{};
     const auto result = latest ? BSP_CAN_GetLatestMessage(bus_, id, &native)
         : BSP_CAN_GetMessage(bus_, id, &native, BSP_CAN_TIMEOUT_IMMEDIATE);
-    // The legacy manager uses generic BSP_ERR for an empty queue/latest slot.
-    if (result == BSP_ERR) return motor::kCanNoFrame;
+    // An empty slot or busy latest lookup can reuse feedback until its original timestamp expires.
+    if (result == BSP_ERR || (latest && result == BSP_ERR_TIMEOUT))
+      return motor::kCanNoFrame;
     if (result != BSP_OK) return result;
     if (native.dlc > 8 || (native.frame_type != BSP_CAN_FRAME_STD_DATA &&
         native.frame_type != BSP_CAN_FRAME_EXT_DATA)) return DEVICE_ERR;

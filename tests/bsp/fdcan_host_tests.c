@@ -28,7 +28,11 @@ void BSP_Free(void* p) { assert(allocations); --allocations; free(p); }
 osKernelState_t osKernelGetState(void) { return kernel; }
 osMutexId_t osMutexNew(const void* attr) { (void)attr; return fail_mutex ? NULL : &mutex; }
 osStatus_t osMutexAcquire(osMutexId_t id, uint32_t timeout) {
-  (void)timeout; assert(id == &mutex && !mutex); mutex = 1; return osOK;
+  assert(id == &mutex);
+  if (mutex && timeout == 0u) return osErrorResource;
+  assert(!mutex);
+  mutex = 1;
+  return osOK;
 }
 osStatus_t osMutexRelease(osMutexId_t id) { assert(id == &mutex && mutex); mutex = 0; return osOK; }
 osMessageQueueId_t osMessageQueueNew(uint32_t n, uint32_t size, const void* attr) {
@@ -180,6 +184,10 @@ static void TestReceive(void) {
   HAL_FDCAN_RxFifo1Callback(&hfdcan2, FDCAN_IT_RX_FIFO1_NEW_MESSAGE);
   assert(observers == 1 && rx[0][0].head == 0); // Never scans/drains another controller.
   BSP_FDCAN_Message_t msg;
+  assert(osMutexAcquire(&mutex, 0u) == osOK);
+  assert(BSP_FDCAN_GetLatestMessage(BSP_FDCAN_1, 0x201, &msg) == BSP_ERR_TIMEOUT);
+  assert(osMutexRelease(&mutex) == osOK);
+  assert(BSP_FDCAN_GetLatestMessage(BSP_FDCAN_1, 0x202, &msg) == BSP_ERR_NO_DEV);
   assert(BSP_FDCAN_GetLatestMessage(BSP_FDCAN_1, 0x201, &msg) == BSP_OK && msg.data[0] == 22 && msg.timestamp == 123);
   assert(BSP_FDCAN_GetLatestMessage(BSP_FDCAN_2, 0x201, &msg) != BSP_OK);
   HAL_FDCAN_RxFifo0Callback(&hfdcan1, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);

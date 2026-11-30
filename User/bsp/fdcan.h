@@ -188,6 +188,7 @@ int8_t BSP_FDCAN_RegisterLatestId(BSP_FDCAN_t can, uint32_t can_id);
 int8_t BSP_FDCAN_GetMessage(BSP_FDCAN_t can, uint32_t can_id, BSP_FDCAN_Message_t* msg,
                             uint32_t timeout);
 // 最新值订阅读取快照；普通队列订阅则排空队列并取最后一帧。
+// BSP_ERR_TIMEOUT means the nonblocking lookup could not acquire the registry lock.
 int8_t BSP_FDCAN_GetLatestMessage(BSP_FDCAN_t can, uint32_t can_id, BSP_FDCAN_Message_t* msg);
 // 尝试恢复指定控制器通信，不执行整套 HAL 或共享 RAM 重新初始化。
 int8_t BSP_FDCAN_Recover(BSP_FDCAN_t can);

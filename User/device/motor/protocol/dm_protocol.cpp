@@ -121,11 +121,8 @@ int8_t MotorProtocol<MotorKind::DM, M>::Update() {
   const auto result = Decode(f);
   if (result == FeedbackRead::kNoNew)
     return KeepFeedbackUntilTimeout(state_, transport_.NowMs(), config_.feedback_timeout_ms);
-  if (result == FeedbackRead::kInvalid) {
-    if (state_.online) ++state_.feedback_lost_count;
-    MarkFeedbackUnavailable(state_);
-    return DEVICE_ERR_NO_DEV;
-  }
+  if (result == FeedbackRead::kInvalid)
+    return KeepFeedbackUntilTimeout(state_, transport_.NowMs(), config_.feedback_timeout_ms);
   feedback_ = f;
   RefreshState(f);
   return DEVICE_OK;

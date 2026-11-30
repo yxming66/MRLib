@@ -91,6 +91,42 @@ void TestDmUnits() {
   port.now = 21;
   assert(motor.Update() != 0 && !motor.HasPendingCommand());
 }
+void TestDmInvalidFeedbackTimeout() {
+  FakeCanPort port;
+  MotorInstanceConfig<MotorKind::DM> c;
+  c.port = &port;
+  c.can_id = 1;
+  c.master_id = 0x301;
+  c.feedback_timeout_ms = 20;
+  DmJ4310Motor motor(c);
+  assert(motor.Register() == 0);
+
+  auto good = DmFeedback(c.master_id);
+  good.timestamp_ms = 100;
+  port.now = 100;
+  port.Push(good);
+  assert(motor.Update() == DEVICE_OK);
+  assert(motor.GetState().online && motor.GetState().position_valid);
+
+  auto malformed = good;
+  malformed.sequence = 2;
+  malformed.timestamp_ms = 110;
+  malformed.dlc = 7;
+  port.now = 110;
+  port.Push(malformed);
+  assert(motor.Update() == DEVICE_OK);
+  assert(motor.GetState().online && motor.GetState().feedback_valid &&
+         motor.GetState().position_valid);
+
+  // The same timeout governs tolerated invalid frames and normal feedback loss.
+  port.now = 120;
+  assert(motor.Update() == DEVICE_OK);
+  assert(motor.GetState().online);
+  port.now = 121;
+  assert(motor.Update() == DEVICE_ERR_NO_DEV);
+  assert(!motor.GetState().online && !motor.GetState().feedback_valid &&
+         !motor.GetState().position_valid);
+}
 void TestLzUnits() {
   FakeCanPort port;
   MotorInstanceConfig<MotorKind::LZ> c;
@@ -279,6 +315,7 @@ static void TestH7MotorAssembly() {
 int main() {
   TestH7MotorAssembly();
   TestDmUnits();
+  TestDmInvalidFeedbackTimeout();
   TestLzUnits();
   TestOwnership();
   TestRegistrationRollbackAndCapacity();
