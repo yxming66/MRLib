@@ -61,4 +61,4 @@ target_include_directories(board_adapter PUBLIC "${MR_LIBRARY_ROOT}/User" "${CMA
 target_link_libraries(board_adapter PUBLIC stm32cubemx)
 # 与 Cube 的 plain 写法保持一致，避免混用 PRIVATE 签名。
 target_link_libraries(${CMAKE_PROJECT_NAME}
-    stm32cubemx board_adapter mr::module_chassis mr::device_motor mr::device_wheel)
+    stm32cubemx board_adapter mr::module_chassis mr::device_motor)

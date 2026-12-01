@@ -43,11 +43,6 @@ target_include_directories(mr_robotics_chassis INTERFACE "${CMAKE_CURRENT_LIST_D
 target_compile_features(mr_robotics_chassis INTERFACE cxx_std_17)
 
 
-add_library(mr_device_wheel_interface INTERFACE)
-add_library(mr::device_wheel_interface ALIAS mr_device_wheel_interface)
-target_include_directories(mr_device_wheel_interface INTERFACE "${CMAKE_CURRENT_LIST_DIR}/../User")
-target_compile_features(mr_device_wheel_interface INTERFACE cxx_std_17)
-
 add_library(mr_module_chassis INTERFACE)
 add_library(mr::module_chassis ALIAS mr_module_chassis)
 target_include_directories(mr_module_chassis INTERFACE "${CMAKE_CURRENT_LIST_DIR}/../User")
@@ -126,12 +121,6 @@ add_library(mr::device_soft_limit_learning ALIAS mr_device_soft_limit_learning)
 target_include_directories(mr_device_soft_limit_learning PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../User")
 target_compile_features(mr_device_soft_limit_learning PUBLIC cxx_std_17)
 
-add_library(mr_device_wheel INTERFACE)
-add_library(mr::device_wheel ALIAS mr_device_wheel)
-target_include_directories(mr_device_wheel INTERFACE "${CMAKE_CURRENT_LIST_DIR}/../User")
-target_compile_features(mr_device_wheel INTERFACE cxx_std_17)
-
-
 # Link dependencies after all targets have been declared.
 
 target_link_libraries(mr_component_filter INTERFACE
@@ -158,7 +147,7 @@ target_link_libraries(mr_robotics_chassis INTERFACE
 target_link_libraries(mr_module_chassis INTERFACE
     mr_robotics_chassis
     mr_component_controller
-    mr_device_wheel_interface
+    mr_device_motor
 )
 
 target_link_libraries(mr_module_shoot INTERFACE
@@ -199,9 +188,4 @@ target_link_libraries(mr_device_motor_controller PUBLIC
 target_link_libraries(mr_device_soft_limit_learning PUBLIC
     mr_component_math
     mr_component_timer
-)
-
-target_link_libraries(mr_device_wheel INTERFACE
-    mr_device_wheel_interface
-    mr_component_math
 )

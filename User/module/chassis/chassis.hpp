@@ -7,7 +7,8 @@
 
 #include "component/controller/pid.hpp"
 #include "component/math/scalar.hpp"
-#include "device/wheel/wheel_interface.hpp"
+#include "device/motor/core/motor_interface.hpp"
+#include "module/chassis/chassis_feedback.hpp"
 #include "module/chassis/wheel_strategies.hpp"
 #include "robotics/chassis/chassis_kinematics.hpp"
 
@@ -41,6 +42,7 @@ struct ChassisConfig {
   mr::robotics::chassis::ChassisKinematicsConfig kinematics{};
   ChassisVelocityLimit max_body_velocity{};
   float max_wheel_speed_mps = 0.0f;
+  std::array<float, mr::robotics::chassis::ChassisKinematics::kWheelCount> wheel_radius_m{};
   mr::comp::cntlr::pid_config wheel_velocity_pid{};
   // Zero disables reference slew limiting. Units are wheel linear speed/s.
   float wheel_acceleration_limit_mps2 = 0.0f;
@@ -53,7 +55,7 @@ struct ChassisConfig {
 
 struct ChassisFeedback {
   mr::robotics::chassis::PlanarVelocity body_velocity{};
-  std::array<mr::wheel::WheelFeedback,
+  std::array<ChassisWheelFeedback,
              mr::robotics::chassis::ChassisKinematics::kWheelCount> wheels{};
   bool valid = false;
 };
@@ -68,8 +70,8 @@ struct ChassisOutput {
 /**
  * Generic four-wheel velocity-control module.
  *
- * Register selects a robotics kinematics model and binds caller-owned wheel
- * devices. UpdateFeedback receives the caller's monotonic millisecond clock,
+ * Register selects a robotics kinematics model, wheel geometry and wheel radii,
+ * then binds caller-owned motors directly. UpdateFeedback receives the caller's monotonic millisecond clock,
  * which must use the same epoch as the wheel bus timestamps. The update sequence
  * is UpdateFeedback -> SetCommand -> Step ->
  * CommitOutput. No model selection is embedded in a task or board adapter.
@@ -81,9 +83,9 @@ class Chassis final {
 
   ChassisStatus Register(
       const ChassisConfig& config,
-      const std::array<mr::wheel::WheelDevice*, kWheelCount>& wheels) {
+      const std::array<mr::motor::IMotor*, kWheelCount>& motors) {
     if (state_ == ChassisState::kFault ||
-        (state_ == ChassisState::kRegistered && registered_wheels_ < kWheelCount)) {
+        (state_ == ChassisState::kRegistered && registered_motors_ < kWheelCount)) {
       ResetControlState();
       state_ = ChassisState::kUnregistered;
     }
@@ -93,17 +95,17 @@ class Chassis final {
     if (!IsValidConfig(config)) {
       return ChassisStatus::kInvalidConfiguration;
     }
-    for (const mr::wheel::WheelDevice* wheel : wheels) {
-      if (wheel == nullptr) {
-        return ChassisStatus::kInvalidArgument;
-      }
+    for (std::size_t index = 0; index < kWheelCount; ++index) {
+      if (motors[index] == nullptr) return ChassisStatus::kInvalidArgument;
+      for (std::size_t previous = 0; previous < index; ++previous)
+        if (motors[index] == motors[previous]) return ChassisStatus::kInvalidArgument;
     }
     if (!kinematics_.Configure(config.kinematics)) {
       return ChassisStatus::kKinematicsError;
     }
 
     config_ = config;
-    wheels_ = wheels;
+    motors_ = motors;
     for (auto& controller : wheel_velocity_pid_) {
       if (!controller.Configure(config_.wheel_velocity_pid)) {
         return ChassisStatus::kInvalidConfiguration;
@@ -115,12 +117,12 @@ class Chassis final {
     }
 
     for (std::size_t index = 0; index < kWheelCount; ++index) {
-      if (wheels_[index]->Register() != 0) {
-        registered_wheels_ = index;
+      if (motors_[index]->Register() != 0) {
+        registered_motors_ = index;
         EnterFault();
         return ChassisStatus::kDeviceError;
       }
-      registered_wheels_ = index + 1U;
+      registered_motors_ = index + 1U;
     }
 
     state_ = ChassisState::kRegistered;
@@ -131,8 +133,8 @@ class Chassis final {
     if (state_ != ChassisState::kRegistered) {
       return ChassisStatus::kInvalidState;
     }
-    for (mr::wheel::WheelDevice* wheel : wheels_) {
-      if (wheel->Enable() != 0) {
+    for (mr::motor::IMotor* motor : motors_) {
+      if (motor->Enable() != 0) {
         EnterFault();
         return ChassisStatus::kDeviceError;
       }
@@ -151,30 +153,38 @@ class Chassis final {
 
  private:
   ChassisStatus UpdateFeedbackInternal(uint32_t now_ms, bool enforce_age) {
-    if (state_ != ChassisState::kEnabled || output_pending_) {
+    if ((state_ != ChassisState::kEnabled && state_ != ChassisState::kRegistered) ||
+        output_pending_) {
       return ChassisStatus::kInvalidState;
     }
 
     mr::robotics::chassis::WheelSpeeds wheel_speeds{};
     for (std::size_t index = 0; index < kWheelCount; ++index) {
-      auto& wheel_feedback = feedback_.wheels[index];
-      if (wheels_[index]->UpdateFeedback(wheel_feedback) != 0 ||
-          !wheel_feedback.online ||
-          (enforce_age &&
-           now_ms - wheel_feedback.timestamp_ms > config_.feedback_timeout_ms) ||
-          !mr::component::math::is_finite_scalar(
-              wheel_feedback.linear_velocity_mps) ||
-          !mr::component::math::is_finite_scalar(
-              wheel_feedback.position_rad) ||
-          !mr::component::math::is_finite_scalar(
-              wheel_feedback.output_torque_nm)) {
+      auto& feedback = feedback_.wheels[index];
+      const int8_t result = motors_[index]->Update();
+      const auto state = motors_[index]->GetState();
+      feedback.position_rad = state.position_rad;
+      feedback.velocity_rad_s = state.velocity_rad_s;
+      feedback.linear_velocity_mps = feedback.velocity_rad_s * config_.wheel_radius_m[index];
+      feedback.output_torque_nm = state.torque_nm;
+      feedback.temperature_c = state.temperature_c;
+      feedback.update_result = result;
+      feedback.timestamp_ms = state.last_feedback_tick;
+      feedback.sequence = state.feedback_sequence;
+      feedback.online = result == 0 && state.online && state.feedback_valid &&
+                        state.position_valid && !state.protocol_fault &&
+                        !state.temperature_limit_latched;
+      if (!feedback.online ||
+          (enforce_age && now_ms - feedback.timestamp_ms > config_.feedback_timeout_ms) ||
+          !mr::component::math::is_finite_scalar(feedback.linear_velocity_mps) ||
+          !mr::component::math::is_finite_scalar(feedback.position_rad) ||
+          !mr::component::math::is_finite_scalar(feedback.output_torque_nm)) {
         if (config_.continue_on_wheel_feedback_loss) {
-          wheel_feedback = has_valid_wheel_feedback_[index]
-              ? last_valid_wheel_feedback_[index] : mr::wheel::WheelFeedback{};
-          wheel_feedback.online = false;
-          if (!has_valid_wheel_feedback_[index])
-            wheel_feedback.timestamp_ms = now_ms;
-          wheel_speeds[index] = wheel_feedback.linear_velocity_mps;
+          feedback = has_valid_wheel_feedback_[index]
+              ? last_valid_wheel_feedback_[index] : ChassisWheelFeedback{};
+          feedback.online = false;
+          if (!has_valid_wheel_feedback_[index]) feedback.timestamp_ms = now_ms;
+          wheel_speeds[index] = feedback.linear_velocity_mps;
           continue;
         }
         feedback_ = {};
@@ -182,11 +192,10 @@ class Chassis final {
         EnterFault();
         return ChassisStatus::kInvalidFeedback;
       }
-      last_valid_wheel_feedback_[index] = wheel_feedback;
+      last_valid_wheel_feedback_[index] = feedback;
       has_valid_wheel_feedback_[index] = true;
-      wheel_speeds[index] = wheel_feedback.linear_velocity_mps;
+      wheel_speeds[index] = feedback.linear_velocity_mps;
     }
-
     if (!kinematics_.ForwardKinematics(wheel_speeds,
                                       feedback_.body_velocity)) {
       feedback_ = {};
@@ -200,7 +209,6 @@ class Chassis final {
   }
 
  public:
-
   ChassisStatus SetCommand(
       const mr::robotics::chassis::PlanarVelocity& command) {
     if (state_ != ChassisState::kEnabled) {
@@ -272,8 +280,7 @@ class Chassis final {
         torque = result.output;
         valid = result.valid;
       }
-      if (!valid || wheels_[index]->SetTorque(torque) != 0 ||
-          wheels_[index]->UpdateCommand() != 0) {
+      if (!valid || motors_[index]->SetTorque(torque) != 0) {
         output_ = {};
         EnterFault();
         return ChassisStatus::kDeviceError;
@@ -292,8 +299,8 @@ class Chassis final {
         !output_.valid) {
       return ChassisStatus::kInvalidState;
     }
-    for (mr::wheel::WheelDevice* wheel : wheels_) {
-      if (wheel->CommitCommand() != 0) {
+    for (mr::motor::IMotor* motor : motors_) {
+      if (motor->CommitCommand() != 0) {
         EnterFault();
         return ChassisStatus::kDeviceError;
       }
@@ -306,14 +313,14 @@ class Chassis final {
     if (state_ == ChassisState::kUnregistered) {
       return ChassisStatus::kInvalidState;
     }
-    const bool success = RelaxRegisteredWheels();
+    const bool success = RelaxRegisteredMotors();
     ResetControlState();
     state_ = success ? ChassisState::kRegistered : ChassisState::kFault;
     return success ? ChassisStatus::kOk : ChassisStatus::kDeviceError;
   }
 
   ChassisState state() const { return state_; }
-  bool registration_complete() const { return registered_wheels_ == kWheelCount; }
+  bool registration_complete() const { return registered_motors_ == kWheelCount; }
   mr::robotics::chassis::ChassisModel model() const {
     return kinematics_.model();
   }
@@ -321,10 +328,14 @@ class Chassis final {
   const ChassisOutput& output() const { return output_; }
 
  private:
-
   static constexpr float kMinDtS = 1.0e-6f;
   static constexpr float kMaxDtS = 0.1f;
 
+  static bool IsValidWheelRadii(const std::array<float, kWheelCount>& radii) {
+    for (float radius : radii)
+      if (!mr::component::math::is_positive_scalar(radius)) return false;
+    return true;
+  }
   static bool IsValidConfig(const ChassisConfig& config) {
     const auto& limit = config.max_body_velocity;
     return mr::component::math::is_finite_scalar(limit.vx_mps) &&
@@ -336,6 +347,7 @@ class Chassis final {
            mr::component::math::is_finite_scalar(
                config.max_wheel_speed_mps) &&
            config.max_wheel_speed_mps > 0.0f &&
+           IsValidWheelRadii(config.wheel_radius_m) &&
            mr::component::math::is_finite_scalar(
                config.wheel_acceleration_limit_mps2) &&
            config.wheel_acceleration_limit_mps2 >= 0.0f &&
@@ -370,26 +382,23 @@ class Chassis final {
   }
 
   void EnterFault() {
-    (void)RelaxRegisteredWheels();
+    (void)RelaxRegisteredMotors();
     ResetControlState();
     state_ = ChassisState::kFault;
   }
 
-  bool RelaxRegisteredWheels() {
+  bool RelaxRegisteredMotors() {
     bool success = true;
-    for (std::size_t index = 0; index < registered_wheels_; ++index) {
-      mr::wheel::WheelDevice* wheel = wheels_[index];
-      if (wheel == nullptr) {
-        success = false;
-        continue;
-      }
-      const bool relaxed = wheel->Relax() == 0;
-      const bool committed = wheel->CommitCommand() == 0;
+    for (std::size_t index = 0; index < registered_motors_; ++index) {
+      mr::motor::IMotor* motor = motors_[index];
+      if (motor == nullptr) { success = false; continue; }
+      motor->ClearPendingCommand();
+      const bool relaxed = motor->Relax() == 0;
+      const bool committed = motor->CommitCommand() == 0;
       success = success && relaxed && committed;
     }
     return success;
   }
-
   void ResetControlState() {
     command_ = {};
     feedback_ = {};
@@ -405,8 +414,8 @@ class Chassis final {
 
   ChassisConfig config_{};
   mr::robotics::chassis::ChassisKinematics kinematics_{};
-  std::array<mr::wheel::WheelDevice*, kWheelCount> wheels_{};
-  std::array<mr::wheel::WheelFeedback, kWheelCount> last_valid_wheel_feedback_{};
+  std::array<mr::motor::IMotor*, kWheelCount> motors_{};
+  std::array<ChassisWheelFeedback, kWheelCount> last_valid_wheel_feedback_{};
   std::array<bool, kWheelCount> has_valid_wheel_feedback_{};
   std::array<mr::comp::cntlr::pid, kWheelCount> wheel_velocity_pid_{};
   WheelSpeedPlanner<kWheelCount> wheel_speed_planner_{};
@@ -415,7 +424,7 @@ class Chassis final {
   ChassisFeedback feedback_{};
   ChassisOutput output_{};
   ChassisState state_ = ChassisState::kUnregistered;
-  std::size_t registered_wheels_ = 0U;
+  std::size_t registered_motors_ = 0U;
   bool feedback_updated_ = false;
   bool output_pending_ = false;
 };

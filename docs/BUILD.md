@@ -55,7 +55,6 @@ target_link_libraries(robot_firmware PRIVATE
 | `mr::component_trajectory` | 轨迹规划组件 |
 | `mr::robotics_core` | 旋转与变换类型和实现 |
 | `mr::robotics_chassis` | 底盘运动学 |
-| `mr::device_wheel_interface` | 电机型号无关的轮子设备接口 |
 | `mr::module_chassis` | 统一底盘控制接口 |
 | `mr::robotics_arm` | 机械臂算法 |
 

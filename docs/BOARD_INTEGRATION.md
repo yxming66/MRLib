@@ -8,7 +8,7 @@ add_subdirectory(external/MRLib)
 add_executable(robot_firmware board/main.c app/robot.cpp)
 target_link_libraries(robot_firmware PRIVATE
     cube_platform board_adapter
-    mr::module_chassis mr::device_motor mr::device_wheel
+    mr::module_chassis mr::device_motor
     mr::module_arm mr::device_joint)
 ```
 

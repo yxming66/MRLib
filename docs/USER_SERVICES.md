@@ -95,8 +95,7 @@ float dt_s = timer.Update();
 
 ## 轮子反馈与底盘时效
 
-`MotorWheel<Drive>` 绑定应用持有的电机和半径，不创建工厂对象或轮速 PID。电机输出轴角速度乘轮半径成为轮缘线速度，保留原 CAN 接收时间戳和序号；底盘独占轮速闭环。Drive 的 Update 必须只刷新反馈，不可用会计算旧目标的 controller.Update 冒充。
-
+`Chassis` directly binds motor objects; wheel radii, wheel-edge speed conversion and chassis feedback are owned by the chassis module. The motor layer provides output-shaft position, speed and torque. `UpdateFeedback` refreshes the motor feedback once per chassis cycle.\r\n
 `ChassisConfig.feedback_timeout_ms` 默认 20 ms。项目使用与总线接收时间戳同源的单调毫秒时钟，执行 `UpdateFeedback(now_ms) → SetCommand → Step → CommitOutput`；反馈失效或计算失败后模块尝试 Relax。无参 UpdateFeedback 只保留兼容入口，不提供模块层帧龄检查。
 
 ## CAN 端口与电机协议

@@ -6,9 +6,11 @@
 
 #include "component/controller/pid.hpp"
 #include "component/math/scalar.hpp"
-#include "device/wheel/wheel_interface.hpp"
+#include "module/chassis/chassis_feedback.hpp"
 
 namespace mr::module::chassis {
+
+
 
 /**
  * Optional slew limiter for wheel speed references.
@@ -138,7 +140,7 @@ class WheelPositionHold final {
     }
   }
 
-  bool Update(const std::array<mr::wheel::WheelFeedback, WheelCount>& feedback,
+  bool Update(const std::array<ChassisWheelFeedback, WheelCount>& feedback,
               bool zero_command,
               float dt_s,
               std::array<float, WheelCount>& torque) {

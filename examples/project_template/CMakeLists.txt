@@ -75,7 +75,6 @@ set(MR_TARGETS
     # mr::device_motor
     # mr::device_motor_controller
     # mr::module_chassis
-    # mr::device_wheel
     # mr::component_mrlink
 )
 

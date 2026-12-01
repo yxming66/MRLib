@@ -51,7 +51,7 @@ if(MRLIB_BUILD_HOST_TESTS)
     add_executable(mr_manual_assembly_host_tests tests/integration/manual_assembly_host_tests.cpp)
     target_include_directories(mr_manual_assembly_host_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/tests")
     target_link_libraries(mr_manual_assembly_host_tests PRIVATE
-        mr::module_arm mr::module_chassis mr::device_motor mr::device_wheel)
+        mr::module_arm mr::module_chassis mr::device_motor)
     target_compile_options(mr_manual_assembly_host_tests PRIVATE
         -Wall -Wextra -Wpedantic -pedantic-errors -fno-exceptions -fno-rtti -UNDEBUG)
     add_test(NAME mr_manual_assembly_host_tests COMMAND mr_manual_assembly_host_tests)
@@ -81,9 +81,6 @@ if(MRLIB_BUILD_HOST_TESTS)
         -Wall -Wextra -Wpedantic -pedantic-errors -fno-exceptions -fno-rtti -UNDEBUG)
     add_test(NAME mr_shoot_module_host_tests COMMAND mr_shoot_module_host_tests)
     add_test(NAME mr_gimbal_module_host_tests COMMAND mr_gimbal_module_host_tests)
-
-    add_executable(mr_execution_host_tests tests/device/execution_host_tests.cpp)
-    target_link_libraries(mr_execution_host_tests PRIVATE mr_device_wheel)
     add_executable(mr_controller_learning_host_tests tests/device/controller_learning_host_tests.cpp)
     target_include_directories(mr_controller_learning_host_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/tests")
     target_link_libraries(mr_controller_learning_host_tests PRIVATE
@@ -91,8 +88,8 @@ if(MRLIB_BUILD_HOST_TESTS)
     add_executable(mr_motor_units_host_tests tests/device/motor_units_host_tests.cpp)
     target_include_directories(mr_motor_units_host_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/tests"
         "${CMAKE_CURRENT_LIST_DIR}/examples/device_execution/app")
-    target_link_libraries(mr_motor_units_host_tests PRIVATE mr_device_motor mr_device_wheel mr_module_chassis)
-    foreach(_mr_test IN ITEMS mr_execution_host_tests mr_controller_learning_host_tests mr_motor_units_host_tests)
+    target_link_libraries(mr_motor_units_host_tests PRIVATE mr_device_motor mr_module_chassis)
+    foreach(_mr_test IN ITEMS mr_controller_learning_host_tests mr_motor_units_host_tests)
         set_target_properties(${_mr_test} PROPERTIES
             CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
         target_compile_options(${_mr_test} PRIVATE

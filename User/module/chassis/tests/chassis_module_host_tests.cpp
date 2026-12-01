@@ -5,6 +5,7 @@
 
 #include "module/chassis/chassis.hpp"
 #include "module/chassis/wheel_strategies.hpp"
+#include "device/motor/core/motor_interface.hpp"
 
 namespace {
 
@@ -14,39 +15,31 @@ using mr::module::chassis::ChassisState;
 using mr::module::chassis::ChassisStatus;
 using mr::robotics::chassis::ChassisModel;
 using mr::robotics::chassis::PlanarVelocity;
-using mr::wheel::WheelDevice;
-using mr::wheel::WheelFeedback;
+using mr::motor::IMotor;
+using mr::motor::MotorState;
+using mr::module::chassis::ChassisWheelFeedback;
 
-class FakeWheel final : public WheelDevice {
+class FakeMotor final : public IMotor {
  public:
-  int8_t Register() override {
-    registered = true;
-    return register_ok ? 0 : -1;
-  }
-  int8_t Enable() override {
-    enabled = enable_ok;
-    return enable_ok ? 0 : -1;
-  }
-  int8_t Relax() override {
-    enabled = false;
-    torque_command_nm = 0.0f;
-    return 0;
-  }
-  int8_t UpdateFeedback(WheelFeedback& out) override {
-    out = feedback;
-    return feedback_ok ? 0 : -1;
-  }
+  int8_t Register() override { registered = true; return register_ok ? 0 : -1; }
+  int8_t Enable() override { enabled = enable_ok; return enable_ok ? 0 : -1; }
+  int8_t Update() override { return feedback_ok ? 0 : -1; }
+  int8_t Relax() override { enabled = false; torque_command_nm = 0.0f; return 0; }
+  int8_t SetZero() override { return 0; }
+  int8_t CommitCommand() override { ++commit_count; return commit_ok ? 0 : -1; }
+  bool HasPendingCommand() const override { return pending; }
+  void ClearPendingCommand() override { pending = false; }
+  int8_t SetMIT(float, float, float, float, float) override { return -1; }
   int8_t SetTorque(float torque_nm) override {
     torque_command_nm = torque_nm;
+    pending = set_command_ok;
     return set_command_ok ? 0 : -1;
   }
-  int8_t UpdateCommand() override { return set_command_ok ? 0 : -1; }
-  int8_t CommitCommand() override {
-    ++commit_count;
-    return commit_ok ? 0 : -1;
-  }
+  int8_t SetVelocity(float) override { return -1; }
+  int8_t SetPosition(float, float) override { return -1; }
+  MotorState GetState() const override { return state; }
 
-  WheelFeedback feedback{0.0f, 0.0f, 0.0f, true};
+  MotorState state{};
   float torque_command_nm = 0.0f;
   unsigned commit_count = 0U;
   bool register_ok = true;
@@ -56,8 +49,9 @@ class FakeWheel final : public WheelDevice {
   bool commit_ok = true;
   bool registered = false;
   bool enabled = false;
+  bool pending = false;
+  FakeMotor() { state.online = state.feedback_valid = state.position_valid = true; }
 };
-
 int failures = 0;
 
 void Expect(bool condition, const char* message) {
@@ -74,6 +68,7 @@ ChassisConfig MakeConfig(ChassisModel model) {
   config.kinematics.geometry.trackwidth_m = 0.20f;
   config.max_body_velocity = {2.0f, 2.0f, 5.0f};
   config.max_wheel_speed_mps = 4.0f;
+  config.wheel_radius_m.fill(0.05f);
   config.wheel_velocity_pid.gains = {1.0f, 20.0f, 0.0f, 0.0f};
   config.wheel_velocity_pid.output_limit =
       mr::comp::cntlr::SymmetricLimit::Abs(8.0f);
@@ -82,8 +77,8 @@ ChassisConfig MakeConfig(ChassisModel model) {
 }
 
 void TestMecanumModuleFlow() {
-  std::array<FakeWheel, Chassis::kWheelCount> storage{};
-  std::array<WheelDevice*, Chassis::kWheelCount> devices{};
+  std::array<FakeMotor, Chassis::kWheelCount> storage{};
+  std::array<IMotor*, Chassis::kWheelCount> devices{};
   for (std::size_t index = 0; index < devices.size(); ++index) {
     devices[index] = &storage[index];
   }
@@ -94,10 +89,13 @@ void TestMecanumModuleFlow() {
          "mecanum chassis registration should succeed");
   Expect(chassis.state() == ChassisState::kRegistered,
          "registered chassis should report the registered state");
+  storage[0].state.velocity_rad_s = 2.0f;
+  Expect(chassis.UpdateFeedback(0U) == ChassisStatus::kOk,
+         "registered chassis should collect feedback before enabling motors");
+  Expect(std::fabs(chassis.feedback().wheels[0].linear_velocity_mps - 0.1f) < 1e-6f,
+         "chassis should convert motor output speed using its configured wheel radius");
   Expect(chassis.Enable() == ChassisStatus::kOk,
-         "all bound wheels should enable");
-  Expect(chassis.UpdateFeedback() == ChassisStatus::kOk,
-         "fresh wheel feedback should be accepted");
+         "all bound motors should enable after feedback collection");
   Expect(chassis.SetCommand({1.0f, 0.2f, 0.5f}) == ChassisStatus::kOk,
          "finite body velocity should be accepted");
   Expect(chassis.Step(0.002f) == ChassisStatus::kOk,
@@ -116,8 +114,8 @@ void TestMecanumModuleFlow() {
 }
 
 void TestModelSelectionAndValidation() {
-  std::array<FakeWheel, Chassis::kWheelCount> storage{};
-  std::array<WheelDevice*, Chassis::kWheelCount> devices{};
+  std::array<FakeMotor, Chassis::kWheelCount> storage{};
+  std::array<IMotor*, Chassis::kWheelCount> devices{};
   for (std::size_t index = 0; index < devices.size(); ++index) {
     devices[index] = &storage[index];
   }
@@ -153,8 +151,8 @@ void TestModelSelectionAndValidation() {
 }
 
 void TestInvalidPidRejectedBeforeDeviceRegistration() {
-  std::array<FakeWheel, Chassis::kWheelCount> storage{};
-  std::array<WheelDevice*, Chassis::kWheelCount> devices{};
+  std::array<FakeMotor, Chassis::kWheelCount> storage{};
+  std::array<IMotor*, Chassis::kWheelCount> devices{};
   for (std::size_t i = 0; i < devices.size(); ++i) devices[i] = &storage[i];
   Chassis chassis;
   auto config = MakeConfig(ChassisModel::kMecanum);
@@ -170,11 +168,12 @@ void TestInvalidPidRejectedBeforeDeviceRegistration() {
 }
 
 void TestFeedbackTimestampFreshness() {
-  std::array<FakeWheel, Chassis::kWheelCount> storage{};
-  std::array<WheelDevice*, Chassis::kWheelCount> devices{};
+  std::array<FakeMotor, Chassis::kWheelCount> storage{};
+  std::array<IMotor*, Chassis::kWheelCount> devices{};
   for (std::size_t index = 0; index < devices.size(); ++index) {
     devices[index] = &storage[index];
-    storage[index].feedback.timestamp_ms = 100U;
+    storage[index].state.last_feedback_tick = 100U;
+    storage[index].state.feedback_sequence = 1U;
   }
 
   Chassis chassis;
@@ -200,11 +199,12 @@ void TestFeedbackTimestampFreshness() {
 }
 
 void TestFeedbackTimestampWraparound() {
-  std::array<FakeWheel, Chassis::kWheelCount> storage{};
-  std::array<WheelDevice*, Chassis::kWheelCount> devices{};
+  std::array<FakeMotor, Chassis::kWheelCount> storage{};
+  std::array<IMotor*, Chassis::kWheelCount> devices{};
   for (std::size_t index = 0; index < devices.size(); ++index) {
     devices[index] = &storage[index];
-    storage[index].feedback.timestamp_ms = UINT32_MAX - 5U;
+    storage[index].state.last_feedback_tick = UINT32_MAX - 5U;
+    storage[index].state.feedback_sequence = 1U;
   }
 
   Chassis chassis;
@@ -218,9 +218,9 @@ void TestFeedbackTimestampWraparound() {
          "unsigned elapsed-time comparison should handle clock wraparound");
 }
 
-void TestContinueWhenOneWheelFeedbackIsLost() {
-  std::array<FakeWheel, Chassis::kWheelCount> storage{};
-  std::array<WheelDevice*, Chassis::kWheelCount> devices{};
+void TestContinueWhenOneChassisWheelFeedbackIsLost() {
+  std::array<FakeMotor, Chassis::kWheelCount> storage{};
+  std::array<IMotor*, Chassis::kWheelCount> devices{};
   for (std::size_t index = 0; index < devices.size(); ++index)
     devices[index] = &storage[index];
 
@@ -256,8 +256,8 @@ void TestContinueWhenOneWheelFeedbackIsLost() {
 }
 
 void TestInvalidFeedbackTimeoutRejected() {
-  std::array<FakeWheel, Chassis::kWheelCount> storage{};
-  std::array<WheelDevice*, Chassis::kWheelCount> devices{};
+  std::array<FakeMotor, Chassis::kWheelCount> storage{};
+  std::array<IMotor*, Chassis::kWheelCount> devices{};
   for (std::size_t index = 0; index < devices.size(); ++index) {
     devices[index] = &storage[index];
   }
@@ -275,8 +275,8 @@ void TestInvalidFeedbackTimeoutRejected() {
 }
 
 void TestEnableFailureRelaxesRegisteredDevices() {
-  std::array<FakeWheel, Chassis::kWheelCount> storage{};
-  std::array<WheelDevice*, Chassis::kWheelCount> devices{};
+  std::array<FakeMotor, Chassis::kWheelCount> storage{};
+  std::array<IMotor*, Chassis::kWheelCount> devices{};
   for (std::size_t index = 0; index < devices.size(); ++index) {
     devices[index] = &storage[index];
   }
@@ -331,7 +331,7 @@ void TestWheelPositionHoldStrategy() {
   mr::module::chassis::WheelPositionHold<4> hold;
   Expect(hold.Configure(config),
          "valid position hold configuration should be accepted");
-  std::array<WheelFeedback, 4> feedback{};
+  std::array<ChassisWheelFeedback, 4> feedback{};
   for (auto& wheel : feedback) {
     wheel.online = true;
     wheel.position_rad = 1.0f;
@@ -359,7 +359,7 @@ int main() {
   TestInvalidPidRejectedBeforeDeviceRegistration();
   TestFeedbackTimestampFreshness();
   TestFeedbackTimestampWraparound();
-  TestContinueWhenOneWheelFeedbackIsLost();
+  TestContinueWhenOneChassisWheelFeedbackIsLost();
   TestInvalidFeedbackTimeoutRejected();
   TestWheelSpeedPlanner();
   TestWheelPositionHoldStrategy();

@@ -75,7 +75,6 @@ struct WheelStatus {
   uint32_t sequence = 0;
   float position_rad = 0;
   float velocity_rad_s = 0;
-  float linear_velocity_mps = 0;
   float torque_nm = 0;
   float temperature_c = 0;
 };

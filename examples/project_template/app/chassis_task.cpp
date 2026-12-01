@@ -83,8 +83,8 @@ class ChassisApplication final {
       out.sequence = feedback.sequence;
       out.position_rad = feedback.position_rad;
       out.velocity_rad_s = state.velocity_rad_s;
-      out.linear_velocity_mps = feedback.linear_velocity_mps;
-      out.torque_nm = feedback.output_torque_nm;
+      out.linear_velocity_mps = 0.0f;
+      out.torque_nm = state.torque_nm;
       out.temperature_c = state.temperature_c;
     }
 

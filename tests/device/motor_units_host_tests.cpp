@@ -5,7 +5,6 @@
 
 #include "device/motor/bus/rm_command_bus.hpp"
 #include "device/motor/motor.hpp"
-#include "device/wheel/wheel.hpp"
 #include "rm_chassis_cycle.hpp"
 #include "support/fake_can_port.hpp"
 #include "../../examples/h7_integration/app/motor_config.hpp"
@@ -263,7 +262,6 @@ void TestChassisExecution() {
   RmM3508Motor m2(c);
   c.id = 0x204;
   RmM3508Motor m3(c);
-  mr::wheel::MotorWheel<RmM3508Motor> w0(m0, 0.1f), w1(m1, 0.1f), w2(m2, 0.1f), w3(m3, 0.1f);
   Chassis chassis;
   ChassisConfig cfg;
   cfg.kinematics.model = mr::robotics::chassis::ChassisModel::kMecanum;
@@ -273,7 +271,8 @@ void TestChassisExecution() {
   cfg.wheel_velocity_pid.gains = {1, 1, 0, 0};
   cfg.wheel_velocity_pid.output_limit = mr::comp::cntlr::SymmetricLimit::Abs(2);
   cfg.wheel_velocity_pid.control_freq_hz = 1000;
-  assert(chassis.Register(cfg, {&w0, &w1, &w2, &w3}) == ChassisStatus::kOk);
+  cfg.wheel_radius_m.fill(0.1f);
+  assert(chassis.Register(cfg, {&m0, &m1, &m2, &m3}) == ChassisStatus::kOk);
   assert(chassis.Enable() == ChassisStatus::kOk);
   for (uint32_t id = 0x201; id <= 0x204; ++id) {
     CanFrame f;
