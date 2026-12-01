@@ -9,27 +9,30 @@ namespace {
 using namespace mr::module::gimbal;
 bool Near(float a, float b) { return std::fabs(a - b) < 1.0e-5f; }
 
-struct FakeActuator final : mr::IActuator {
+struct FakeActuator final : mr::motor::IMotor {
   int8_t register_result = DEVICE_OK, enable_result = DEVICE_OK;
   int8_t update_result = DEVICE_OK, set_result = DEVICE_OK, commit_result = DEVICE_OK;
   int registered = 0, enabled = 0, relaxed = 0, commits = 0, writes = 0;
   bool pending = false;
-  mr::ActuatorState state{0, 0, 0, true};
+  mr::motor::MotorState state{};
+  FakeActuator() { state.online = state.feedback_valid = state.position_valid = true; }
   float target = 0, target_velocity = 0, kp = 0, kd = 0;
   int8_t Register() override { ++registered; return register_result; }
   int8_t Enable() override { ++enabled; return enable_result; }
   int8_t Update() override { return update_result; }
   int8_t Relax() override { ++relaxed; pending = false; return DEVICE_OK; }
   int8_t SetZero() override { return DEVICE_OK; }
-  int8_t CommitControl() override { ++commits; pending = false; return commit_result; }
-  bool HasPendingControl() const override { return pending; }
-  void ClearPendingControl() override { pending = false; }
+  int8_t CommitCommand() override { ++commits; pending = false; return commit_result; }
+  bool HasPendingCommand() const override { return pending; }
+  void ClearPendingCommand() override { pending = false; }
   int8_t SetMIT(float position, float velocity, float p, float d, float) override {
     ++writes; target = position; target_velocity = velocity;
     kp = p; kd = d; pending = true; return set_result;
   }
   int8_t SetTorque(float) override { return DEVICE_ERR_UNSUPPORTED; }
-  mr::ActuatorState GetState() const override { return state; }
+  int8_t SetVelocity(float) override { return DEVICE_ERR_UNSUPPORTED; }
+  int8_t SetPosition(float, float = 0) override { return DEVICE_ERR_UNSUPPORTED; }
+  mr::motor::MotorState GetState() const override { return state; }
 };
 
 YawPitchGimbal::Config TwoConfig(FakeActuator& yaw, FakeActuator& pitch) {
@@ -54,8 +57,8 @@ YawPitchPitchGimbal::Config ThreeConfig(FakeActuator& yaw, FakeActuator& p1,
 
 void TestTwoAxis() {
   FakeActuator yaw, pitch;
-  yaw.state.position = 0.2f;
-  pitch.state.position = 0.3f;
+  yaw.state.position_rad = 0.2f;
+  pitch.state.position_rad = 0.3f;
   YawPitchGimbal gimbal;
   assert(gimbal.SetTarget({0, 0}) == Status::kInvalidState);
   assert(gimbal.SetMode(YawPitchGimbal::Mode::kNormal) == Status::kInvalidState);
@@ -85,7 +88,7 @@ void TestTwoAxis() {
   assert(yaw.relaxed > 0 && pitch.relaxed > 0);
   assert(gimbal.Enable() == Status::kOk);
   assert(gimbal.Update(0.002f) == Status::kOk);
-  assert(Near(yaw.target, yaw.state.position));  // Re-enable captures measured hold target.
+  assert(Near(yaw.target, yaw.state.position_rad));  // Re-enable captures measured hold target.
   assert(gimbal.Update(0.0f) == Status::kInvalidArgument);
   assert(gimbal.lifecycle() == Lifecycle::kFault);
 }
@@ -97,9 +100,9 @@ void TestThreeAxisModes() {
   assert(gimbal.Register(config) == Status::kOk);
   assert(gimbal.Enable() == Status::kOk);
   auto follow = [&]() {
-    yaw.state.position = yaw.target;
-    p1.state.position = p1.target;
-    p2.state.position = p2.target;
+    yaw.state.position_rad = yaw.target;
+    p1.state.position_rad = p1.target;
+    p2.state.position_rad = p2.target;
   };
   auto tick = [&]() { follow(); assert(gimbal.Update(0.01f) == Status::kOk); };
   auto finish = [&](YawPitchPitchGimbal::Stage stage) {
@@ -119,7 +122,7 @@ void TestThreeAxisModes() {
     assert(gimbal.SetTarget({0.3f, 0.7f, -0.2f}) == Status::kOk);
     const float old = p1.target;
     follow();
-    const float measured_p1 = p1.state.position;
+    const float measured_p1 = p1.state.position_rad;
     assert(gimbal.Update(0.01f) == Status::kOk);
     assert(std::fabs(p1.target - old) <= config.posture_speed_rad_s * 0.01f + 1e-5f);
     if (!gimbal.pitch2_control_ready())
@@ -165,9 +168,9 @@ void TestVisionPitchTracksDuringPostureTransition() {
   assert(gimbal.Register(config) == Status::kOk);
   assert(gimbal.Enable() == Status::kOk);
   auto tick = [&]() {
-    yaw.state.position = yaw.target;
-    p1.state.position = p1.target;
-    p2.state.position = p2.target;
+    yaw.state.position_rad = yaw.target;
+    p1.state.position_rad = p1.target;
+    p2.state.position_rad = p2.target;
     assert(gimbal.Update(0.01f) == Status::kOk);
   };
   for (int i = 0; i < 1000 && gimbal.stage() != YawPitchPitchGimbal::Stage::kFolded; ++i)
@@ -200,9 +203,9 @@ void TestVisionPitchTracksDuringPostureTransition() {
 
 void TestFoldYawAndLevelThenPitchZero() {
   FakeActuator yaw, p1, p2;
-  yaw.state.position = 0.3f;
-  p1.state.position = 0.4f;
-  p2.state.position = 0.1f;
+  yaw.state.position_rad = 0.3f;
+  p1.state.position_rad = 0.4f;
+  p2.state.position_rad = 0.1f;
   YawPitchPitchGimbal gimbal;
   const auto config = ThreeConfig(yaw, p1, p2);
   assert(gimbal.Register(config) == Status::kOk);
@@ -212,21 +215,21 @@ void TestFoldYawAndLevelThenPitchZero() {
   assert(Near(p1.target, 0.4f));
   // A zero yaw command alone cannot release pitch1 while measured yaw is off zero.
   for (int i = 0; i < 100; ++i) {
-    p2.state.position = p2.target;
+    p2.state.position_rad = p2.target;
     assert(gimbal.Update(0.01f) == Status::kOk);
   }
   assert(gimbal.stage() == YawPitchPitchGimbal::Stage::kFoldYaw);
   assert(Near(p1.target, 0.4f));
-  yaw.state.position = 0.03f; // Residual error accepted by the relaxed fold threshold.
+  yaw.state.position_rad = 0.03f; // Residual error accepted by the relaxed fold threshold.
   for (int i = 0; i < 20; ++i) {
-    p2.state.position = p2.target;
+    p2.state.position_rad = p2.target;
     assert(gimbal.Update(0.01f) == Status::kOk);
   }
   assert(gimbal.stage() == YawPitchPitchGimbal::Stage::kFoldPitch);
   assert(p1.target < 0.4f);
   // Head error must not pause either joint; both targets move at the same speed.
-  p1.state.position = p1.target;
-  p2.state.position = p1.state.position - 0.2f;
+  p1.state.position_rad = p1.target;
+  p2.state.position_rad = p1.state.position_rad - 0.2f;
   const float previous_p1 = p1.target;
   const float previous_p2 = p2.target;
   assert(gimbal.Update(0.01f) == Status::kOk);
@@ -234,8 +237,8 @@ void TestFoldYawAndLevelThenPitchZero() {
   assert(Near(previous_p2 - p2.target, config.posture_speed_rad_s * 0.01f));
   for (int i = 0; i < 1000 && gimbal.stage() != YawPitchPitchGimbal::Stage::kFolded; ++i) {
     // A persistent 0.03 rad pitch offset should not prevent completion.
-    p1.state.position = p1.target + 0.03f;
-    p2.state.position = p2.target + 0.03f;
+    p1.state.position_rad = p1.target + 0.03f;
+    p2.state.position_rad = p2.target + 0.03f;
     assert(gimbal.Update(0.01f) == Status::kOk);
   }
   assert(gimbal.stage() == YawPitchPitchGimbal::Stage::kFolded);
@@ -256,7 +259,7 @@ void TestTransitionRequiresFeedbackAndSettling() {
   assert(p1.target > config.position_tolerance_rad);
   assert(p1.target <= config.posture_speed_rad_s * 0.49f);
   const float old_p1 = p1.target, old_p2 = p2.target;
-  p2.state.position = -0.2f; // Lose level mid-motion without blocking either ramp.
+  p2.state.position_rad = -0.2f; // Lose level mid-motion without blocking either ramp.
   assert(gimbal.Update(0.01f) == Status::kOk);
   assert(Near(p1.target - old_p1, config.posture_speed_rad_s * 0.01f));
   assert(Near(p2.target - old_p2, config.posture_speed_rad_s * 0.01f));
@@ -274,17 +277,17 @@ void TestTransitionRequiresFeedbackAndSettling() {
   assert(settling.Enable() == Status::kOk);
   assert(settling.SetMode(YawPitchPitchGimbal::Mode::kLowFire) == Status::kOk);
   for (int i = 0; i < 200 && settling.stage() != YawPitchPitchGimbal::Stage::kSettling; ++i) {
-    a.state.position = a.target; b.state.position = b.target;
+    a.state.position_rad = a.target; b.state.position_rad = b.target;
     assert(settling.Update(0.01f) == Status::kOk);
   }
   assert(settling.stage() == YawPitchPitchGimbal::Stage::kSettling);
-  a.state.position = a.target; b.state.position = b.target;
-  a.state.position = a.target + 0.2f;
-  a.state.velocity = 1.0f; // Velocity no longer participates in arrival checks.
+  a.state.position_rad = a.target; b.state.position_rad = b.target;
+  a.state.position_rad = a.target + 0.2f;
+  a.state.velocity_rad_s = 1.0f; // Velocity no longer participates in arrival checks.
   for (int i = 0; i < 30; ++i) assert(settling.Update(0.01f) == Status::kOk);
   assert(!settling.pitch2_control_ready());
   for (int i = 0; i < 12; ++i) {
-    a.state.position = a.target + 0.04f; b.state.position = b.target - 0.04f;
+    a.state.position_rad = a.target + 0.04f; b.state.position_rad = b.target - 0.04f;
     assert(settling.Update(0.01f) == Status::kOk);
   }
   assert(settling.pitch2_control_ready());

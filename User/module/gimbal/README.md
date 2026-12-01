@@ -5,7 +5,7 @@
 - YawPitchGimbal：两轴，目标 yaw_rad/pitch_rad，提供 kNormal。
 - YawPitchPitchGimbal：三轴，提供 kFolded/kLowFire/kHighFire；三轴 Normal 已移除。
 
-三轴模式行为直接写在 yaw_pitch_pitch_gimbal.cpp 内，内部 JointGroup 复用执行器
+三轴模式行为直接写在 yaw_pitch_pitch_gimbal.cpp 内，内部 AxisGroup 复用执行器
 登记、反馈检查、限位、MIT 输出提交和故障停机，无公共 Controller/Behavior 框架。
 
 ## 三轴模式与补偿

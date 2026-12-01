@@ -32,7 +32,7 @@ const ArmOutput<3> output = controller.Update(feedback, command, dt_s);
 
 `ArmController` owns fixed-size planner state and returns joint-space output.
 It never knows how many motors implement a joint. Motor direction, gear ratio,
-zero calibration, and multi-motor coupling belong to `device/joint` or the
+zero calibration, and multi-motor coupling belong to the motor layer or the
 module output adapter.
 
 When `ArmControllerConfig::enable_position_only_fallback` is explicitly enabled

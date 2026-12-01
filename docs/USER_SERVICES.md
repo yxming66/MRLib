@@ -113,17 +113,13 @@ DM/LZ 协议按电机输出轴的 rad、rad/s、Nm 通信，只换算机构附�
 
 错误出口也必须 Flush；`examples/device_execution/app/rm_chassis_cycle.hpp` 展示完整调度及发送失败后的停机策略，已用真实模块/轮子/电机协议主机集成测试验证。板级 CAN 初始化、线程安排、实际时序与实机停机仍需项目验收。
 
-## 关节命令缓存
+## 电机输出端状态与控制
 
-`JointControlParams.kp/kd` 是显式 MIT 增益：零表示零增益，负数或非有限值会拒绝本次位置控制，不再根据 joint id 猜测默认值。`SetOffset`、`SetTargetAngle` 和 `SetFeedforwardTorque` 遇到非有限值时保留原值。`Update()` 只有在 actuator 返回成功、反馈在线且数据及映射结果有限时才更新快照；失败会标记离线并保留最后一组数值。位置 MIT 控制要求最近一次反馈有效，避免离线时重复消费旧状态；力矩控制保持显式开环入口。位置/力矩命令只有在 actuator 接受后才更新 `JointT` 的命令状态缓存；随后由同一控制上下文调用 `CommitControl()` 提交。当前 `PositionControl(target, dt)` 为原生 MIT 准备目标，`dt` 参数保留兼容但不参与此执行路径。
-
-关节接口和状态定义位于 `device/joint/joint_interface.hpp`，通用映射/控制实现位于 `joint.hpp`，不依赖 motor 或 BSP。具体电机适配器及 `DmActuator`/`LzActuator` 等别名放在可选 `motor_actuator_adapter.hpp`；使用这些具体适配器的项目需显式包含此头文件。
-
-耦合传动另用 `JointGroup<N>` 统一采样和向量力矩分配；独立关节支持位置、速度、力矩及 MIT 增益的完整传动换算。接口及能力边界见 `User/device/joint/README.md`。
+`motor::MotorState` 保存电机安装配置换算后的机构输出端位置（rad）、速度（rad/s）和力矩（N·m）。调用 `Update()` 刷新反馈，再通过 `GetState()` 读取状态；`MotorInstallSpec::external_ratio` 与电机自身减速比只在 motor 层参与换算。`motor::IMotor` 为不同电机及控制器提供统一的注册、更新、位置/速度/力矩/MIT 控制和命令提交接口。云台与机械臂直接绑定 IMotor，不再经过 device joint 适配层。
 
 ## 通用机械臂模块装配边界
 
-`module/arm/arm.hpp` 提供 `mr::module::arm::Arm<N>`，通过 `Config` 复制 robotics 模型、规划参数和关节增益，绑定 app 持有的完整 `IActuator` 数组。初始化只注册；有效反馈后显式 Enable。每周期依次 UpdateFeedback、SetCommand、Step、CommitOutput；错误锁存为 Fault 并清除待发控制，修复后重新采样并显式 Enable。详细生命周期、坐标单位和迁移说明见 `User/module/arm/README.md`。
+`module/arm/arm.hpp` 提供 `mr::module::arm::Arm<N>`，通过 `Config` 复制 robotics 模型、规划参数和关节增益，绑定 app 持有的 motor 数组。初始化只注册；有效反馈后显式 Enable。每周期依次 UpdateFeedback、SetCommand、Step、CommitOutput；错误锁存为 Fault 并清除待发控制，修复后重新采样并显式 Enable。详细生命周期、坐标单位和迁移说明见 `User/module/arm/README.md`。
 
 旧三轴参数和遥控映射已迁到 `examples/three_axis_arm/app`；公共模块不包含具体电机、工厂后备路径、机器人几何或遥控策略。CMake 目标为 `mr_module_arm`，应用需提供自己的 board、设备、调度和输入超时策略。
 ## 音乐播放与资源边界

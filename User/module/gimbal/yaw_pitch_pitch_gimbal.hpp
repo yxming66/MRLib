@@ -1,12 +1,12 @@
 #pragma once
 
-#include "module/gimbal/detail/joint_group.hpp"
+#include "module/gimbal/detail/axis_group.hpp"
 
 namespace mr::module::gimbal {
 
 class YawPitchPitchGimbal final {
  public:
-  struct Config : JointConfig<3> {
+  struct Config : AxisConfig<3> {
     float low_fire_pitch1_rad = 0.35f;
     float high_fire_pitch1_rad = 1.05f;
     float posture_speed_rad_s = 0.3f;
@@ -15,7 +15,7 @@ class YawPitchPitchGimbal final {
     float position_tolerance_rad = 0.05f;
     float settle_time_s = 0.1f;
   };
-  using Feedback = JointFeedback<3>;
+  using Feedback = AxisFeedback<3>;
   enum class Mode : uint8_t { kFolded, kLowFire, kHighFire };
   enum class Stage : uint8_t {
     kInactive, kLeveling, kMoving, kSettling, kWorking, kFolded,
@@ -57,7 +57,7 @@ class YawPitchPitchGimbal final {
   bool IsLevel() const;
   float PostureAngle() const;
 
-  detail::JointGroup<3> joints_{};
+  detail::AxisGroup<3> joints_{};
   Target target_{};
   std::array<float, 3> target_velocity_rad_s_{};
   Config config_{};

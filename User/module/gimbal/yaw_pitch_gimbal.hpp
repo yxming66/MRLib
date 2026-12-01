@@ -1,13 +1,13 @@
 #pragma once
 
-#include "module/gimbal/detail/joint_group.hpp"
+#include "module/gimbal/detail/axis_group.hpp"
 
 namespace mr::module::gimbal {
 
 class YawPitchGimbal final {
  public:
-  using Config = JointConfig<2>;
-  using Feedback = JointFeedback<2>;
+  using Config = AxisConfig<2>;
+  using Feedback = AxisFeedback<2>;
   enum class Mode : uint8_t { kNormal };
   struct Target { float yaw_rad = 0.0f; float pitch_rad = 0.0f; };
 
@@ -30,7 +30,7 @@ class YawPitchGimbal final {
  private:
   Status UpdateNormal(float dt_s);
 
-  detail::JointGroup<2> joints_{};
+  detail::AxisGroup<2> joints_{};
   Target target_{};
   Mode mode_ = Mode::kNormal;
 };

@@ -55,7 +55,7 @@ class Arm final {
     return DEVICE_OK;
   }
   // Recovery: fresh valid feedback -> explicit Enable. A registration failure
-  // is permanent for this instance because IActuator has no unregister.
+  // is permanent for this instance because IMotor has no unregister.
   int8_t Enable() {
     if (lifecycle_ == Lifecycle::kUninitialized) return DEVICE_ERR_NULL;
     if (!registered_) return last_device_error_;

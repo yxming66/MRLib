@@ -12,6 +12,7 @@
 #include "debug_config.h"
 #include "device/device.h"
 #include "device/motor/core/motor_instance_config.hpp"
+#include "device/motor/core/motor_interface.hpp"
 #include "device/motor/core/motor_install_spec.hpp"
 #include "device/motor/core/motor_kind.hpp"
 #include "device/motor/core/motor_model.hpp"
@@ -24,7 +25,7 @@
 namespace mr::motor {
 
 template <MotorKind Kind, MotorModel Model>
-class MotorT final {
+class MotorT final : public IMotor {
 public:
     static_assert(MotorModelValidV<Kind, Model>, "Invalid motor kind/model combination");
 
@@ -48,8 +49,8 @@ public:
     MotorT(MotorT&&) = delete;
     MotorT& operator=(MotorT&&) = delete;
 
-    int8_t Register() { return protocol_.Register(); }
-    int8_t Enable() {
+    int8_t Register() override { return protocol_.Register(); }
+    int8_t Enable() override {
         UpdateTemperatureProtectionFlags();
         if (state_.temperature_limit_latched) {
             return HoldForTemperatureLimit();
@@ -57,12 +58,12 @@ public:
         return protocol_.Enable();
     }
     int8_t Disable() { return protocol_.Disable(); }
-    int8_t Relax() { return protocol_.Relax(); }
+    int8_t Relax() override { return protocol_.Relax(); }
     int8_t ClearFault() {
         if constexpr (Kind == MotorKind::DM || Kind == MotorKind::LZ) return protocol_.ClearFault();
         return DEVICE_ERR_UNSUPPORTED;
     }
-    int8_t SetZero() {
+    int8_t SetZero() override {
         UpdateTemperatureProtectionFlags();
         if (state_.temperature_limit_latched) {
             return HoldForTemperatureLimit();
@@ -73,7 +74,7 @@ public:
             return DEVICE_ERR_UNSUPPORTED;
         }
     }
-    int8_t Update() {
+    int8_t Update() override {
         const int8_t ret = protocol_.Update();
         UpdateTemperatureProtectionFlags();
         if (ret != DEVICE_OK || !state_.online || !state_.feedback_valid ||
@@ -90,7 +91,7 @@ public:
         }
         return ret;
     }
-    int8_t CommitCommand() {
+    int8_t CommitCommand() override {
         UpdateTemperatureProtectionFlags();
         if (state_.temperature_limit_latched) {
             return HoldForTemperatureLimit();
@@ -99,8 +100,8 @@ public:
         state_.command_pending = protocol_.HasPendingCommand();
         return ret;
     }
-    bool HasPendingCommand() const { return state_.command_pending; }
-    void ClearPendingCommand() {
+    bool HasPendingCommand() const override { return state_.command_pending; }
+    void ClearPendingCommand() override {
         protocol_.ClearPendingCommand();
         state_.command_pending = false;
     }
@@ -130,7 +131,7 @@ public:
     }
     bool IsTemperatureLimitActive() const { return state_.temperature_limit_latched; }
 
-    int8_t SetTorque(float torque_nm) {
+    int8_t SetTorque(float torque_nm) override {
         UpdateTemperatureProtectionFlags();
         if (state_.temperature_limit_latched) {
             return HoldForTemperatureLimit();
@@ -142,7 +143,7 @@ public:
         }
     }
 
-    int8_t SetVelocity(float velocity) {
+    int8_t SetVelocity(float velocity) override {
         UpdateTemperatureProtectionFlags();
         if (state_.temperature_limit_latched) {
             return HoldForTemperatureLimit();
@@ -154,7 +155,7 @@ public:
         }
     }
 
-    int8_t SetPosition(float position, float max_velocity = 0.0f) {
+    int8_t SetPosition(float position, float max_velocity = 0.0f) override {
         UpdateTemperatureProtectionFlags();
         if (state_.temperature_limit_latched) {
             return HoldForTemperatureLimit();
@@ -166,7 +167,7 @@ public:
         }
     }
 
-    int8_t SetMIT(float position, float velocity, float kp, float kd, float torque_ff) {
+    int8_t SetMIT(float position, float velocity, float kp, float kd, float torque_ff) override {
         UpdateTemperatureProtectionFlags();
         if (state_.temperature_limit_latched) {
             return HoldForTemperatureLimit();
@@ -178,7 +179,7 @@ public:
         }
     }
 
-    MotorState GetState() const { return state_; }
+    MotorState GetState() const override { return state_; }
     const MotorInstallSpec& GetInstallConfig() const { return install_; }
 
     static constexpr MotorKind kind() { return Kind; }

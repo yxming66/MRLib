@@ -5,7 +5,7 @@
 #include <cstdint>
 
 #include "component/math/scalar.hpp"
-#include "device/joint/joint_interface.hpp"
+#include "device/motor/core/motor_interface.hpp"
 
 namespace mr::module::gimbal {
 
@@ -22,16 +22,16 @@ struct AxisLimits {
 };
 
 template <std::size_t AxisCount>
-struct JointConfig {
-  std::array<IActuator*, AxisCount> axes{};
+struct AxisConfig {
+  std::array<motor::IMotor*, AxisCount> axes{};
   std::array<AxisGains, AxisCount> gains{};
   std::array<AxisLimits, AxisCount> limits{};
 };
 
 template <std::size_t AxisCount>
-struct JointFeedback {
+struct AxisFeedback {
   std::array<float, AxisCount> angles{};
-  std::array<ActuatorState, AxisCount> axes{};
+  std::array<motor::MotorState, AxisCount> axes{};
   bool valid = false;
 };
 

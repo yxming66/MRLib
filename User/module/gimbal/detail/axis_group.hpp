@@ -8,14 +8,14 @@ namespace mr::module::gimbal::detail {
 
 // Internal actuator handling only. Modes and target semantics stay in each gimbal.
 template <std::size_t AxisCount>
-class JointGroup final {
+class AxisGroup final {
  public:
   using Angles = std::array<float, AxisCount>;
-  JointGroup() = default;
-  JointGroup(const JointGroup&) = delete;
-  JointGroup& operator=(const JointGroup&) = delete;
+  AxisGroup() = default;
+  AxisGroup(const AxisGroup&) = delete;
+  AxisGroup& operator=(const AxisGroup&) = delete;
 
-  Status Register(const JointConfig<AxisCount>& config) {
+  Status Register(const AxisConfig<AxisCount>& config) {
     if (lifecycle_ != Lifecycle::kUninitialized) return Status::kInvalidState;
     for (std::size_t i = 0; i < AxisCount; ++i) {
       if (!config.axes[i] || !Finite(config.gains[i].kp) || !Finite(config.gains[i].kd) ||
@@ -106,7 +106,7 @@ class JointGroup final {
       if (result != DEVICE_OK) return Fault(Status::kDeviceError, result);
     }
     for (auto* axis : config_.axes) {
-      const int8_t result = axis->CommitControl();
+      const int8_t result = axis->CommitCommand();
       if (result != DEVICE_OK) return Fault(Status::kDeviceError, result);
     }
     command_ = bounded;
@@ -115,7 +115,7 @@ class JointGroup final {
   }
 
   Lifecycle lifecycle() const { return lifecycle_; }
-  const JointFeedback<AxisCount>& feedback() const { return feedback_; }
+  const AxisFeedback<AxisCount>& feedback() const { return feedback_; }
   const Angles& command() const { return command_; }
   int8_t last_device_error() const { return last_device_error_; }
   int8_t last_relax_error() const { return last_relax_error_; }
@@ -132,10 +132,11 @@ class JointGroup final {
       const int8_t result = config_.axes[i]->Update();
       const auto state = config_.axes[i]->GetState();
       feedback_.axes[i] = state;
-      if (result != DEVICE_OK || !state.online || !Finite(state.position) ||
-          !Finite(state.velocity) || !Finite(state.torque))
+      if (result != DEVICE_OK || !state.online || !state.feedback_valid ||
+          !state.position_valid || state.protocol_fault || !Finite(state.position_rad) ||
+          !Finite(state.velocity_rad_s) || !Finite(state.torque_nm))
         return Fault(Status::kInvalidFeedback, result == DEVICE_OK ? DEVICE_ERR : result);
-      feedback_.angles[i] = state.position;
+      feedback_.angles[i] = state.position_rad;
     }
     feedback_.valid = true;
     return Status::kOk;
@@ -143,7 +144,7 @@ class JointGroup final {
 
   void ClearPending() {
     for (std::size_t i = 0; i < registered_count_; ++i)
-      config_.axes[i]->ClearPendingControl();
+      config_.axes[i]->ClearPendingCommand();
   }
 
   int8_t Relax() {
@@ -164,8 +165,8 @@ class JointGroup final {
     return status;
   }
 
-  JointConfig<AxisCount> config_{};
-  JointFeedback<AxisCount> feedback_{};
+  AxisConfig<AxisCount> config_{};
+  AxisFeedback<AxisCount> feedback_{};
   Angles command_{};
   Lifecycle lifecycle_ = Lifecycle::kUninitialized;
   std::size_t registered_count_ = 0;

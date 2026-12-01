@@ -5,24 +5,27 @@
 
 using mr::module::arm::Arm;
 using mr::module::arm::Lifecycle;
-struct Fake final : mr::IActuator {
+struct Fake final : mr::motor::IMotor {
   int8_t register_result = 0, enable_result = 0, update_result = 0, apply_result = 0, commit_result = 0;
   int registers = 0, enables = 0, relaxes = 0, commits = 0, writes = 0;
   bool pending = false;
-  mr::ActuatorState state{0, 0, 0, true};
+  mr::motor::MotorState state{};
+  Fake() { state.online = state.feedback_valid = state.position_valid = true; }
   int8_t Register() override { ++registers; return register_result; }
   int8_t Enable() override { ++enables; return enable_result; }
   int8_t Update() override { return update_result; }
   int8_t Relax() override { ++relaxes; pending = false; return 0; }
   int8_t SetZero() override { return 0; }
-  int8_t CommitControl() override { ++commits; pending = false; return commit_result; }
-  bool HasPendingControl() const override { return pending; }
-  void ClearPendingControl() override { pending = false; }
+  int8_t CommitCommand() override { ++commits; pending = false; return commit_result; }
+  bool HasPendingCommand() const override { return pending; }
+  void ClearPendingCommand() override { pending = false; }
   int8_t SetMIT(float, float, float, float, float) override {
     ++writes; pending = true; return apply_result;
   }
   int8_t SetTorque(float) override { ++writes; pending = true; return apply_result; }
-  mr::ActuatorState GetState() const override { return state; }
+  int8_t SetVelocity(float) override { ++writes; pending = true; return apply_result; }
+  int8_t SetPosition(float, float = 0) override { ++writes; pending = true; return apply_result; }
+  mr::motor::MotorState GetState() const override { return state; }
 };
 template<int N> typename Arm<N>::Model MakeModel() {
   mr::robotics::arm::JointModel joints[N];
@@ -38,7 +41,7 @@ template<int N> void CheckSize() {
   Fake devices[N];
   typename Arm<N>::Config config;
   config.model = MakeModel<N>();
-  for (int i = 0; i < N; ++i) config.output.actuators[i] = &devices[i];
+  for (int i = 0; i < N; ++i) config.output.motors[i] = &devices[i];
   Arm<N> arm;
   assert(arm.Init(config) == 0);
   assert(arm.lifecycle() == Lifecycle::kReady && devices[0].enables == 0);
@@ -59,12 +62,12 @@ int main() {
   Fake a, b;
   Arm<2>::Config config;
   config.model = MakeModel<2>();
-  config.output.actuators = {&a, nullptr};
+  config.output.motors = {&a, nullptr};
   Arm<2> missing;
   assert(missing.Init(config) != 0 && a.registers == 0);
-  config.output.actuators = {&a, &a};
+  config.output.motors = {&a, &a};
   assert(missing.Init(config) != 0 && a.registers == 0);
-  config.output.actuators = {&a, &b};
+  config.output.motors = {&a, &b};
   config.output.gains[1].kp = std::numeric_limits<float>::quiet_NaN();
   assert(missing.Init(config) != 0 && a.registers == 0);
   config.output.gains[1].kp = 1;
@@ -87,15 +90,15 @@ int main() {
   assert(!a.pending && !b.pending);
   b.commit_result = 0;
   assert(arm.UpdateFeedback() == 0 && arm.Enable() == 0);
-  a.state.position = std::numeric_limits<float>::quiet_NaN();
+  a.state.position_rad = std::numeric_limits<float>::quiet_NaN();
   assert(arm.UpdateFeedback() != 0 && !arm.feedback().valid);
   assert(arm.Step(0.002f) != 0);
-  a.state.position = 0;
+  a.state.position_rad = 0;
   assert(arm.UpdateFeedback() == 0 && arm.Enable() == 0);
   assert(arm.Step(-1) != 0);
   Fake c, d;
   c.register_result = -6;
-  config.output.actuators = {&c, &d};
+  config.output.motors = {&c, &d};
   Arm<2> registration_failed;
   assert(registration_failed.Init(config) == -6);
   assert(registration_failed.UpdateFeedback() == 0 && registration_failed.Enable() == -6);

@@ -51,7 +51,7 @@ if(MRLIB_BUILD_HOST_TESTS)
     add_executable(mr_manual_assembly_host_tests tests/integration/manual_assembly_host_tests.cpp)
     target_include_directories(mr_manual_assembly_host_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/tests")
     target_link_libraries(mr_manual_assembly_host_tests PRIVATE
-        mr::module_arm mr::module_chassis mr::device_motor mr::device_wheel mr::device_joint)
+        mr::module_arm mr::module_chassis mr::device_motor mr::device_wheel)
     target_compile_options(mr_manual_assembly_host_tests PRIVATE
         -Wall -Wextra -Wpedantic -pedantic-errors -fno-exceptions -fno-rtti -UNDEBUG)
     add_test(NAME mr_manual_assembly_host_tests COMMAND mr_manual_assembly_host_tests)
@@ -83,7 +83,7 @@ if(MRLIB_BUILD_HOST_TESTS)
     add_test(NAME mr_gimbal_module_host_tests COMMAND mr_gimbal_module_host_tests)
 
     add_executable(mr_execution_host_tests tests/device/execution_host_tests.cpp)
-    target_link_libraries(mr_execution_host_tests PRIVATE mr_device_joint mr_device_wheel)
+    target_link_libraries(mr_execution_host_tests PRIVATE mr_device_wheel)
     add_executable(mr_controller_learning_host_tests tests/device/controller_learning_host_tests.cpp)
     target_include_directories(mr_controller_learning_host_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/tests")
     target_link_libraries(mr_controller_learning_host_tests PRIVATE
@@ -128,26 +128,7 @@ if(MRLIB_BUILD_HOST_TESTS)
     add_test(NAME mr_motor_controller_config_host_tests
              COMMAND mr_motor_controller_config_host_tests)
 
-    add_executable(mr_joint_host_tests tests/device/joint_host_tests.cpp)
-    target_include_directories(mr_joint_host_tests PRIVATE
-        "${CMAKE_CURRENT_LIST_DIR}/User")
-    set_target_properties(mr_joint_host_tests PROPERTIES
-        CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
-    target_compile_options(mr_joint_host_tests PRIVATE
-        -Wall -Wextra -Wpedantic -pedantic-errors -fno-exceptions -fno-rtti)
-    add_test(NAME mr_joint_host_tests COMMAND mr_joint_host_tests)
 
-    add_library(mr_joint_adapter_compile_check OBJECT
-        tests/device/joint_motor_adapter_compile_check.cpp)
-    target_include_directories(mr_joint_adapter_compile_check BEFORE PRIVATE
-        "${CMAKE_CURRENT_LIST_DIR}/tests/stubs")
-    target_include_directories(mr_joint_adapter_compile_check PRIVATE
-        "${CMAKE_CURRENT_LIST_DIR}/User")
-    set_target_properties(mr_joint_adapter_compile_check PROPERTIES
-        CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
-    target_compile_options(mr_joint_adapter_compile_check PRIVATE
-        -Wall -Wextra -Wpedantic -pedantic-errors -Wno-comment
-        -fno-exceptions -fno-rtti)
 
     add_executable(mr_arm_module_host_tests
         tests/module/arm_module_host_tests.cpp
