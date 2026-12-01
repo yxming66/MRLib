@@ -8,7 +8,7 @@ class YawPitchPitchGimbal final {
  public:
   struct Config : AxisConfig<3> {
     float low_fire_pitch1_rad = 0.35f;
-    float high_fire_pitch1_rad = 1.05f;
+    float high_fire_pitch1_rad = 1.05f; 
     float posture_speed_rad_s = 0.3f;
     float leveling_speed_rad_s = 0.6f;
     float fold_yaw_speed_rad_s = 0.5f;
