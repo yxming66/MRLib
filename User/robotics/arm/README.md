@@ -12,7 +12,7 @@ organized as:
 - `core/`: arm types, commands, and status values.
 - `model/`: fixed-size joint and arm geometry, limits, and inertial data.
 - `kinematics/`: forward kinematics, geometric Jacobian, pose error, and one
-  bounded numerical LM inverse-kinematics solver.
+  closed-form spherical-wrist IK solver with bounded numerical DLS as fallback.
 - `planning/`: synchronized joint trapezoid planning and Cartesian cubic-blend
   planning.
 - `safety/`: explicit joint and command checks and position clamping.
@@ -64,7 +64,18 @@ Each link model stores mass, center of mass, and a symmetric positive
 semidefinite inertia tensor expressed at the center of mass in the link frame.
 An all-zero inertia tensor remains valid for point-mass models.
 
-Static Cartesian goals use `CartesianPlanner` followed by numerical IK.
+Static Cartesian goals use `CartesianPlanner` followed by IK.
+`SolveInverseKinematics()` first tries the closed form for full-pose requests
+on compatible six-revolute chains. It derives the wrist center and tool offset
+from FK, solves the perpendicular shoulder and parallel or antiparallel elbow
+axes, then solves the three intersecting wrist axes. It chooses the candidate
+closest to the seed that passes joint limits and FK checks. At wrist alignment
+it can split the combined outer wrist angle to stay near the seed.
+`InverseKinematicsResult::method` reports the solver used. Unsupported geometry,
+an unsuccessful closed-form solve, and position-only requests use numerical IK.
+For Cartesian commands with both position and orientation, set
+`ArmCommand::position_only = false`.
+
 Continuously changing Cartesian targets, such as a remote-control joystick,
 set `ArmCommand::streaming_cartesian`. IK generates a joint target; each joint
 tracks it with bounded velocity and per-step velocity change (acceleration).
@@ -78,7 +89,7 @@ zero velocity. The normal streaming acceleration contract does not promise a
 physical emergency braking profile. Non-streaming joint/Cartesian replans remain
 rest-to-rest plans: request a mode/goal change from a stopped state or implement
 application braking first. Cartesian interpolation limits Cartesian motion; it
-does not independently guarantee joint-space derivatives after numerical IK.
+does not independently guarantee joint-space derivatives after IK.
 
 All Cartesian targets, FK poses, pose errors, tool-origin geometric velocities,
 Jacobian rows, and gravity are expressed in the model world frame. BaseTransform
@@ -98,7 +109,7 @@ From the repository root:
 ./User/robotics/arm/tests/run_host_tests.ps1
 ```
 
-The test covers model validation, FK, Jacobian, pose error, numerical IK,
+The test covers model validation, FK, Jacobian, pose error, analytic and numerical IK,
 joint and Cartesian planning, safety, static and dynamic compensation, control,
 and continuously changing Cartesian targets.
 

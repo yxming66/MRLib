@@ -47,9 +47,84 @@ bool Near(Scalar lhs, Scalar rhs, Scalar tolerance = 1.0e-4f) {
   return std::fabs(lhs - rhs) <= tolerance;
 }
 
+void TestSphericalWristIk() {
+  using namespace mr::robotics::arm;
+  using namespace mr::robotics::arm::kinematics;
+  using namespace mr::robotics::core;
+
+  JointModel joints[6];
+  joints[1].axis_in_joint_frame(1, 0) = 1.0f;
+  joints[1].axis_in_joint_frame(2, 0) = 0.0f;
+  joints[2].axis_in_joint_frame = -joints[1].axis_in_joint_frame;
+  joints[2].parent_to_joint(0, 3) = 0.35f;
+  joints[3].parent_to_joint(0, 3) = 0.25f;
+  joints[4].axis_in_joint_frame = joints[1].axis_in_joint_frame;
+  // The outer wrist axes align at a nonzero middle angle.
+  joints[5].parent_to_joint = MakeTransform(RotationFromAxisAngle(joints[4].axis_in_joint_frame, 0.14f), {});
+  for (auto& joint : joints) {
+    joint.limits.position_enabled = true;
+    joint.limits.position_min = -3.14f;
+    joint.limits.position_max = 3.14f;
+    joint.limits.max_velocity = 3.0f;
+    joint.limits.max_acceleration = 2.0f;
+  }
+  joints[2].limits.position_min = 0.0f;
+  const Vec3 tool_xyz = [] {
+    Vec3 v{};
+    v(1, 0) = -0.0235f;
+    v(2, 0) = 0.10f;
+    return v;
+  }();
+  const auto tool = MakeTransform(RotationFromAxisAngle(joints[4].axis_in_joint_frame, 0.3f), tool_xyz);
+  const auto base = MakeTransform(RotationFromAxisAngle(joints[3].axis_in_joint_frame, -0.2f), tool_xyz);
+  const ArmModel<6> model(joints, base, tool, {});
+  JointVector<6> target{};
+  target(0, 0) = 0.3f;
+  target(1, 0) = -0.4f;
+  target(2, 0) = 0.9f;
+  target(3, 0) = 0.7f;
+  target(4, 0) = 0.5f;
+  target(5, 0) = -0.6f;
+
+  InverseKinematicsOptions options;
+  options.max_iterations = 1;
+  options.position_tolerance = 1.0e-5f;
+  options.orientation_tolerance = 1.0e-5f;
+  InverseKinematicsRequest<6> solve;
+  solve.target_pose = ForwardKinematics(model, target);
+  const auto result = SolveInverseKinematics(model, solve, options);
+  Expect(IsOk(result.status) && result.method == InverseKinematicsMethod::kSphericalWrist &&
+             result.iterations == 0 && IsJointPositionSafe(model, result.position),
+         "spherical wrist should solve the full tool pose with a distant seed and honor joint limits");
+
+  target(4, 0) = -0.14f;
+  solve.target_pose = ForwardKinematics(model, target);
+  solve.initial_position = target;
+  solve.initial_position(3, 0) += 0.1f;
+  const auto singular = SolveInverseKinematics(model, solve, options);
+  Expect(IsOk(singular.status) && singular.method == InverseKinematicsMethod::kSphericalWrist &&
+             singular.near_singularity && (singular.position - solve.initial_position).norm() < 0.08f,
+         "spherical wrist should take the closest split of J4 and J6 at wrist alignment");
+
+  joints[5].parent_to_joint(0, 3) = 0.025f;
+  const ArmModel<6> offset_wrist(joints, base, tool, {});
+  solve.target_pose = ForwardKinematics(offset_wrist, target);
+  solve.initial_position = target;
+  const auto numerical = SolveInverseKinematics(offset_wrist, solve, options);
+  Expect(IsOk(numerical.status) && numerical.method == InverseKinematicsMethod::kNumerical,
+         "a nonintersecting wrist should use numerical IK");
+
+  solve.target_pose = ForwardKinematics(model, target);
+  const auto position_only = SolveInverseKinematics(model, solve,
+      MakePositionOnlyInverseKinematicsOptions(options));
+  Expect(IsOk(position_only.status) && position_only.method == InverseKinematicsMethod::kNumerical,
+         "position-only requests should keep orientation unconstrained");
+}
+
 }  // namespace
 
 int main() {
+  TestSphericalWristIk();
   JointModel joints[2];
   for (int index = 0; index < 2; ++index) {
     joints[index].type = JointType::kRevolute;

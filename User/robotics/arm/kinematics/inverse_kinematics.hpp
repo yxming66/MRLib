@@ -7,6 +7,7 @@
 #include "forward_kinematics.hpp"
 #include "jacobian.hpp"
 #include "pose_error.hpp"
+#include "spherical_wrist_ik.hpp"
 
 namespace mr::robotics::arm::kinematics {
 
@@ -101,8 +102,11 @@ struct InverseKinematicsRequest {
         initial_position(mr::component::math::matrix::zeros<DoF, 1>()) {}
 };
 
+enum class InverseKinematicsMethod { kNumerical, kSphericalWrist };
+
 template <int DoF>
 struct InverseKinematicsResult {
+  InverseKinematicsMethod method = InverseKinematicsMethod::kNumerical;
   Status status;
   JointVector<DoF> position;
   int iterations;
@@ -220,8 +224,7 @@ inline Scalar MinimumSingularValue(const Jacobian<DoF>& jacobian,
                               ? 0.0f : options.task_weights[row][0];
     if (weight > mr::component::math::kDefaultEpsilon) ++active_rows;
   }
-  // Build J*J^T explicitly; rows with zero task weight are zeroed.
-  gram = mr::component::math::matrix::zeros<6, 6>();
+  // Build (WJ)(WJ)^T; rows with zero task weight are zeroed.
   for (int row = 0; row < 6; ++row) {
     const Scalar wr = (row >= 3 && !options.use_orientation)
                           ? 0.0f : options.task_weights[row][0];
@@ -316,15 +319,39 @@ inline InverseKinematicsResult<DoF> SolveInverseKinematics(
     return result;
   }
 
+  if constexpr (DoF == 6) {
+    PoseError error;
+    if (options.use_orientation &&
+        spherical_wrist::internal::Solver(model, request.target_pose, request.initial_position,
+                                          options.enforce_position_limits, options.position_tolerance,
+                                          options.orientation_tolerance).Solve(result.position, error)) {
+      result.method = InverseKinematicsMethod::kSphericalWrist;
+      result.status = Status::kOk;
+      result.position_error = error.position_norm;
+      result.orientation_error = error.orientation_norm;
+      result.final_error = error.position_norm + error.orientation_norm;
+      result.minimum_singular_value =
+          internal::MinimumSingularValue(ComputeJacobian(model, result.position), options);
+      result.near_singularity = result.minimum_singular_value <= options.singularity_sigma_safe;
+      return result;
+    }
+  }
+
   const int iteration_limit =
       (options.max_iterations < kMaximumInverseKinematicsIterations)
           ? options.max_iterations
           : kMaximumInverseKinematicsIterations;
 
   for (int iteration = 0; iteration < iteration_limit; ++iteration) {
-    const Transform current_pose = ForwardKinematics(model, result.position);
-    const PoseError pose_error =
-        ComputePoseError(request.target_pose, current_pose);
+    KinematicFrames<DoF> frames;
+    Jacobian<DoF> jacobian;
+    if (!ComputeKinematicFrames(model, result.position, &frames) ||
+        !TryComputeJacobianFromFrames(model, frames, &jacobian)) {
+      result.status = Status::kNumericalFailure;
+      result.iterations = iteration;
+      return result;
+    }
+    const PoseError pose_error = ComputePoseError(request.target_pose, frames.end_effector);
     if (!pose_error.valid) {
       result.status = Status::kNumericalFailure;
       result.iterations = iteration;
@@ -338,10 +365,7 @@ inline InverseKinematicsResult<DoF> SolveInverseKinematics(
         (options.use_orientation ? pose_error.orientation_norm : 0.0f);
     result.iterations = iteration;
 
-    const Jacobian<DoF> diagnostic_jacobian =
-        ComputeJacobian(model, result.position);
-    result.minimum_singular_value =
-        internal::MinimumSingularValue(diagnostic_jacobian, options);
+    result.minimum_singular_value = internal::MinimumSingularValue(jacobian, options);
     result.near_singularity =
         result.minimum_singular_value <= options.singularity_sigma_safe;
     Scalar damping = options.damping;
@@ -369,7 +393,6 @@ inline InverseKinematicsResult<DoF> SolveInverseKinematics(
       return result;
     }
 
-    const Jacobian<DoF> jacobian = ComputeJacobian(model, result.position);
     mr::component::math::Matrix<DoF, DoF> normal;
     JointVector<DoF> right_hand_side;
     if (!internal::BuildNormalEquation(jacobian, pose_error.twist, options,

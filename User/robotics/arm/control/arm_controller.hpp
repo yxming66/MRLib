@@ -115,7 +115,7 @@ class ArmController {
         if (command.streaming_cartesian) {
           return UpdateStreamingCartesian(command, effective_dt_s, output.current_pose);
         }
-        return UpdateCartesian(feedback, command, effective_dt_s, output.current_pose);
+        return UpdateCartesian(command, effective_dt_s, output.current_pose);
       default:
         return MakeFailureOutput(Status::kInvalidInput, output.current_pose);
     }
@@ -125,43 +125,47 @@ class ArmController {
   bool IsConfigured() const { return configured_; }
 
  private:
-  static bool IsPositionFallbackStatus(Status status) {
-    return status == Status::kNoConvergence || status == Status::kSingularity;
-  }
+  struct CartesianIk {
+    kinematics::InverseKinematicsOptions options;
+    kinematics::InverseKinematicsResult<DoF> result;
+    Status primary_status = Status::kNotConfigured;
+    bool position_only_fallback = false;
 
-  kinematics::InverseKinematicsResult<DoF> SolveCartesianIk(
-      const Transform& target, const JointVector<DoF>& initial_position, bool position_only,
-      kinematics::InverseKinematicsOptions* used_options, bool* used_fallback,
-      Status* primary_status) const {
+    void Report(ArmOutput<DoF>& output) const {
+      output.primary_ik_status = primary_status;
+      output.near_singularity = result.near_singularity;
+      output.position_only_fallback = position_only_fallback;
+    }
+  };
+
+  CartesianIk SolveCartesianIk(const Transform& target, bool position_only) const {
     kinematics::InverseKinematicsRequest<DoF> request;
     request.target_pose = target;
-    request.initial_position = initial_position;
-    kinematics::InverseKinematicsOptions options = config_.inverse_kinematics;
-    if (position_only) {
-      options = kinematics::MakePositionOnlyInverseKinematicsOptions(options);
-    }
+    request.initial_position = last_safe_position_;
 
-    auto result = kinematics::SolveInverseKinematics(model_, request, options);
-    if (primary_status) *primary_status = result.status;
-    bool fallback = false;
-    if (!position_only && config_.enable_position_only_fallback && !IsOk(result.status) &&
-        IsPositionFallbackStatus(result.status)) {
-      const auto fallback_options = kinematics::MakePositionOnlyInverseKinematicsOptions(options);
-      const auto fallback_result =
-          kinematics::SolveInverseKinematics(model_, request, fallback_options);
-      if (IsOk(fallback_result.status)) {
-        result = fallback_result;
-        options = fallback_options;
-        fallback = true;
-      }
-    }
-    if (used_options != nullptr) {
-      *used_options = options;
-    }
-    if (used_fallback != nullptr) {
-      *used_fallback = fallback;
-    }
-    return result;
+    CartesianIk solve{config_.inverse_kinematics, {}};
+    if (position_only)
+      solve.options = kinematics::MakePositionOnlyInverseKinematicsOptions(solve.options);
+    solve.result = kinematics::SolveInverseKinematics(model_, request, solve.options);
+    solve.primary_status = solve.result.status;
+
+    if (position_only || !config_.enable_position_only_fallback ||
+        (solve.primary_status != Status::kNoConvergence &&
+         solve.primary_status != Status::kSingularity)) return solve;
+
+    const auto fallback = kinematics::MakePositionOnlyInverseKinematicsOptions(solve.options);
+    const auto result = kinematics::SolveInverseKinematics(model_, request, fallback);
+    if (!IsOk(result.status)) return solve;
+    solve.options = fallback;
+    solve.result = result;
+    solve.position_only_fallback = true;
+    return solve;
+  }
+
+  ArmOutput<DoF> IkFailure(const CartesianIk& solve, const Transform& current_pose) {
+    auto output = MakeFailureOutput(solve.result.status, current_pose);
+    solve.Report(output);
+    return output;
   }
 
   static bool IsConfigurationValid(const ArmControllerConfig<DoF>& config) {
@@ -278,22 +282,12 @@ class ArmController {
     JointCommand<DoF> joint_command = MakePositionCommand(
         hold_position_, mr::component::math::matrix::zeros<DoF, 1>(),
         mr::component::math::matrix::zeros<DoF, 1>(), command.effort_feedforward, true);
-    const Status status = AddGravityCompensation(hold_position_, &joint_command.effort_feedforward);
-    if (IsFailure(status)) {
-      return MakeFailureOutput(status, current_pose);
-    }
-    ArmOutput<DoF> output = FinishCommand(status, joint_command, current_pose, true);
-    if (output.status == Status::kOk || output.status == Status::kLimitViolation) {
-      last_safe_position_ = output.joint_command.position;
-      last_safe_velocity_ = output.joint_command.velocity;
-    }
-    return output;
+    return CompletePositionCommand(joint_command, current_pose, true);
   }
 
   ArmOutput<DoF> UpdateJoint(const JointState<DoF>& feedback, const ArmCommand<DoF>& command,
                              Scalar dt_s, const Transform& current_pose) {
     if (!safety::IsJointPositionSafe(model_, command.joint_target)) {
-      InvalidatePlans();
       return MakeFailureOutput(Status::kLimitViolation, current_pose);
     }
 
@@ -308,7 +302,6 @@ class ArmController {
         request.max_acceleration[index][0] = model_.Joint(index).limits.max_acceleration;
       }
       if (!joint_planner_.Configure(request)) {
-        InvalidatePlans();
         return MakeFailureOutput(Status::kNumericalFailure, current_pose);
       }
       active_joint_target_ = command.joint_target;
@@ -320,34 +313,17 @@ class ArmController {
 
     const planning::JointPlanSample<DoF> sample = joint_planner_.Sample(plan_elapsed_s_);
     if (!sample.valid) {
-      InvalidatePlans();
       return MakeFailureOutput(Status::kNumericalFailure, current_pose);
     }
 
     JointCommand<DoF> joint_command = MakePositionCommand(
         sample.position, sample.velocity, sample.acceleration, command.effort_feedforward, true);
-    const Status status =
-        AddGravityCompensation(sample.position, &joint_command.effort_feedforward);
-    if (IsFailure(status)) {
-      InvalidatePlans();
-      return MakeFailureOutput(status, current_pose);
-    }
-    ArmOutput<DoF> output = FinishCommand(status, joint_command, current_pose, sample.finished);
-    if (output.status == Status::kOk || output.status == Status::kLimitViolation) {
-      last_safe_position_ = output.joint_command.position;
-      last_safe_velocity_ = output.joint_command.velocity;
-      if (!sample.finished) {
-        plan_elapsed_s_ += dt_s;
-      }
-    }
-    return output;
+    return CompletePositionCommand(joint_command, current_pose, sample.finished, dt_s);
   }
 
-  ArmOutput<DoF> UpdateCartesian(const JointState<DoF>& feedback, const ArmCommand<DoF>& command,
-                                 Scalar dt_s, const Transform& current_pose) {
-    (void)feedback;
+  ArmOutput<DoF> UpdateCartesian(const ArmCommand<DoF>& command, Scalar dt_s,
+                                 const Transform& current_pose) {
     if (!IsTransformValid(command.pose_target)) {
-      InvalidatePlans();
       return MakeFailureOutput(Status::kInvalidInput, current_pose);
     }
 
@@ -362,7 +338,6 @@ class ArmController {
       request.max_linear_acceleration_m_s2 = config_.max_linear_acceleration_m_s2;
       request.max_angular_acceleration_rad_s2 = config_.max_angular_acceleration_rad_s2;
       if (!cartesian_planner_.Configure(request)) {
-        InvalidatePlans();
         return MakeFailureOutput(Status::kNumericalFailure, current_pose);
       }
       active_cartesian_target_ = command.pose_target;
@@ -374,47 +349,16 @@ class ArmController {
 
     const planning::CartesianPlanSample sample = cartesian_planner_.Sample(plan_elapsed_s_);
     if (!sample.valid) {
-      InvalidatePlans();
       return MakeFailureOutput(Status::kNumericalFailure, current_pose);
     }
 
-    kinematics::InverseKinematicsOptions ik_options = config_.inverse_kinematics;
-    bool used_fallback = false;
-    Status primary_status = Status::kNotConfigured;
-    const kinematics::InverseKinematicsResult<DoF> ik_result =
-        SolveCartesianIk(sample.pose, last_safe_position_, command.position_only, &ik_options,
-                         &used_fallback, &primary_status);
-    if (!IsOk(ik_result.status)) {
-      auto failure = MakeFailureOutput(ik_result.status, current_pose);
-      failure.primary_ik_status = primary_status;
-      failure.near_singularity = ik_result.near_singularity;
-      return failure;
-    }
+    const auto ik = SolveCartesianIk(sample.pose, command.position_only);
+    if (!IsOk(ik.result.status)) return IkFailure(ik, current_pose);
 
-    JointCommand<DoF> joint_command = MakePositionCommand(
-        ik_result.position, mr::component::math::matrix::zeros<DoF, 1>(),
-        mr::component::math::matrix::zeros<DoF, 1>(), command.effort_feedforward, false);
-    const Status status =
-        AddGravityCompensation(ik_result.position, &joint_command.effort_feedforward);
-    if (IsFailure(status)) {
-      InvalidatePlans();
-      return MakeFailureOutput(status, current_pose);
-    }
-    ArmOutput<DoF> output = FinishCommand(
-        status, joint_command, current_pose,
-        sample.finished && ik_result.position_error <= ik_options.position_tolerance &&
-            (!ik_options.use_orientation ||
-             ik_result.orientation_error <= ik_options.orientation_tolerance));
-    output.position_only_fallback = used_fallback;
-    output.primary_ik_status = primary_status;
-    output.near_singularity = ik_result.near_singularity;
-    if (output.status == Status::kOk || output.status == Status::kLimitViolation) {
-      last_safe_position_ = output.joint_command.position;
-      last_safe_velocity_ = output.joint_command.velocity;
-      if (!sample.finished) {
-        plan_elapsed_s_ += dt_s;
-      }
-    }
+    auto joint_command = MakePositionCommand(ik.result.position, {}, {},
+                                             command.effort_feedforward, false);
+    auto output = CompletePositionCommand(joint_command, current_pose, sample.finished, dt_s);
+    ik.Report(output);
     return output;
   }
 
@@ -432,18 +376,8 @@ class ArmController {
       return MakeFailureOutput(Status::kInvalidInput, current_pose);
     }
 
-    kinematics::InverseKinematicsOptions ik_options = config_.inverse_kinematics;
-    bool used_fallback = false;
-    Status primary_status = Status::kNotConfigured;
-    const kinematics::InverseKinematicsResult<DoF> ik_result =
-        SolveCartesianIk(command.pose_target, last_safe_position_, command.position_only,
-                         &ik_options, &used_fallback, &primary_status);
-    if (!IsOk(ik_result.status)) {
-      auto failure = MakeFailureOutput(ik_result.status, current_pose);
-      failure.primary_ik_status = primary_status;
-      failure.near_singularity = ik_result.near_singularity;
-      return failure;
-    }
+    const auto ik = SolveCartesianIk(command.pose_target, command.position_only);
+    if (!IsOk(ik.result.status)) return IkFailure(ik, current_pose);
 
     JointVector<DoF> position = last_safe_position_;
     JointVector<DoF> velocity = last_safe_velocity_;
@@ -451,9 +385,9 @@ class ArmController {
     bool step_limited = false;
     for (int index = 0; index < DoF; ++index) {
       const auto& limits = model_.Joint(index).limits;
-      const Scalar max_velocity = std::fmin(limits.max_velocity, ik_options.max_joint_step / dt_s);
+      const Scalar max_velocity = std::fmin(limits.max_velocity, ik.options.max_joint_step / dt_s);
       const auto axis = mr::comp::traj::update_trapezoid_axis(
-          last_safe_position_(index, 0), ik_result.position(index, 0), &velocity(index, 0),
+          last_safe_position_(index, 0), ik.result.position(index, 0), &velocity(index, 0),
           max_velocity, limits.max_acceleration, dt_s, 1.0e-6f);
       if (!axis.valid) return MakeFailureOutput(Status::kLimitViolation, current_pose);
       position(index, 0) = axis.position;
@@ -467,22 +401,22 @@ class ArmController {
     // Clamping a position here would break the velocity/acceleration contract.
     if (!safety::IsJointCommandWithinLimits(model_, joint_command))
       return MakeFailureOutput(Status::kLimitViolation, current_pose);
-    const Status status = AddGravityCompensation(position, &joint_command.effort_feedforward);
-    if (IsFailure(status)) {
-      return MakeFailureOutput(status, current_pose);
-    }
+    auto output = CompletePositionCommand(joint_command, current_pose, !step_limited);
+    ik.Report(output);
+    return output;
+  }
 
-    const bool reached = !step_limited &&
-                         ik_result.position_error <= ik_options.position_tolerance &&
-                         (!ik_options.use_orientation ||
-                          ik_result.orientation_error <= ik_options.orientation_tolerance);
-    ArmOutput<DoF> output = FinishCommand(status, joint_command, current_pose, reached);
-    output.position_only_fallback = used_fallback;
-    output.primary_ik_status = primary_status;
-    output.near_singularity = ik_result.near_singularity;
+  ArmOutput<DoF> CompletePositionCommand(JointCommand<DoF> command,
+                                         const Transform& current_pose, bool reached,
+                                         Scalar plan_step_s = 0.0f) {
+    const Status status = AddGravityCompensation(command.position, &command.effort_feedforward);
+    if (!IsOk(status)) return MakeFailureOutput(status, current_pose);
+
+    auto output = FinishCommand(status, command, current_pose, reached);
     if (output.status == Status::kOk || output.status == Status::kLimitViolation) {
       last_safe_position_ = output.joint_command.position;
       last_safe_velocity_ = output.joint_command.velocity;
+      if (!reached) plan_elapsed_s_ += plan_step_s;
     }
     return output;
   }

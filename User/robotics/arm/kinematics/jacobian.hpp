@@ -12,16 +12,11 @@ using Jacobian = mr::component::math::Matrix<6, DoF>;
 // Geometric Jacobian in the model world frame, at the tool origin. Rows are [vx, vy, vz, wx, wy,
 // wz].
 template <int DoF>
-inline bool TryComputeJacobian(const ArmModel<DoF>& model, const JointVector<DoF>& position,
-                               Jacobian<DoF>* output) {
-  if (!output) return false;
-  *output = {};
-  Jacobian<DoF> result = mr::component::math::matrix::zeros<6, DoF>();
-  KinematicFrames<DoF> frames;
-  if (!ComputeKinematicFrames(model, position, &frames)) {
-    return false;
-  }
-
+inline bool TryComputeJacobianFromFrames(const ArmModel<DoF>& model,
+                                         const KinematicFrames<DoF>& frames,
+                                         Jacobian<DoF>* output) {
+  if (!output || !frames.valid) return false;
+  Jacobian<DoF> result{};
   const Vec3 end_position = mr::robotics::core::TranslationOf(frames.end_effector);
   for (int index = 0; index < DoF; ++index) {
     const JointModel& joint = model.Joint(index);
@@ -43,6 +38,16 @@ inline bool TryComputeJacobian(const ArmModel<DoF>& model, const JointVector<DoF
   if (!mr::component::math::matrix::is_finite(result)) return false;
   *output = result;
   return true;
+}
+
+template <int DoF>
+inline bool TryComputeJacobian(const ArmModel<DoF>& model, const JointVector<DoF>& position,
+                               Jacobian<DoF>* output) {
+  if (!output) return false;
+  *output = {};
+  KinematicFrames<DoF> frames;
+  return ComputeKinematicFrames(model, position, &frames) &&
+         TryComputeJacobianFromFrames(model, frames, output);
 }
 
 template <int DoF>
