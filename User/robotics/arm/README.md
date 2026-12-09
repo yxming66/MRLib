@@ -84,6 +84,29 @@ Reset uses feedback velocity as the initial reference. The IK maximum joint step
 also limits per-cycle travel. Reversing an infeasible target may require overshoot;
 a position-limit conflict returns failure instead of silently clamping this path.
 
+`ControlMode::kFollowJointInput` takes mapped slave joint coordinates in
+`ArmCommand::joint_target`. Entering the mode holds the local arm while it
+waits for a fresh sample (`joint_follow_sample_valid`) and a separate takeover
+request (`joint_follow_takeover`). Both flags must be true in the same update,
+and the mapped target must be finite and within the joint limits. On acceptance,
+the controller latches that target even if the request flag clears on the next
+cycle. It holds while the local arm slows below `joint_follow_stop_speed`
+(default 0.01 in each joint's speed units). It then aligns from its measured pose
+with a quintic trajectory whose endpoint speeds and accelerations are zero.
+All axes share a duration calculated from the model's velocity and acceleration limits.
+
+After emitting the alignment endpoint, the controller continues from that
+reference and tracks the latest valid `joint_target` with the online joint
+tracker. An invalid sample leaves the last accepted target in place.
+`joint_follow_phase` reports waiting for sample, takeover or stop, then aligning
+or tracking. `reached` describes the tracking reference reaching the accepted
+target. Gravity effort is computed from the local measured posture in every phase.
+
+The application owns master joint calibration, mapping, stationary sample
+detection, command arbitration and sample freshness. It should send a takeover
+request with a fresh sample and switch to its hold policy on link loss. To use gravity
+compensation in `kHold` as well, enable `ArmControllerConfig::enable_gravity_compensation`.
+
 Failure/hold/disable are explicit safety transitions and may request immediate
 zero velocity. The normal streaming acceleration contract does not promise a
 physical emergency braking profile. Non-streaming joint/Cartesian replans remain
@@ -115,7 +138,7 @@ and continuously changing Cartesian targets.
 
 ## Firmware Boundary
 
-`User/module/arm` is a generic Arm<N> capability and output adapter. The app owns
+The app directly calls `robotics/arm` and controls its motor objects. The app owns
 model dimensions, joint objects, command mappings and scheduling. No project
-hardware is instantiated by the algorithm library or module. The algorithm
+hardware is instantiated by the algorithm library. The algorithm
 library does not parse URDF/DH at runtime or contain analytic solver registries.

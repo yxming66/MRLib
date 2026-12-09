@@ -1,0 +1,7 @@
+{
+	"InstallScripts" : 
+	[
+		"D:/STM32Projects_HAL/Mrobot_Test_Version/MRLib/build-chassis-direct-motor/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

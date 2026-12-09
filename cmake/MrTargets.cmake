@@ -67,10 +67,6 @@ target_include_directories(mr_module_shoot INTERFACE "${CMAKE_CURRENT_LIST_DIR}/
 target_compile_features(mr_module_shoot INTERFACE cxx_std_17)
 
 
-add_library(mr_module_arm INTERFACE)
-add_library(mr::module_arm ALIAS mr_module_arm)
-target_include_directories(mr_module_arm INTERFACE "${CMAKE_CURRENT_LIST_DIR}/../User")
-target_compile_features(mr_module_arm INTERFACE cxx_std_17)
 
 add_library(mr_module_audio STATIC EXCLUDE_FROM_ALL
     "${CMAKE_CURRENT_LIST_DIR}/../User/module/audio/player.c"
@@ -160,10 +156,6 @@ target_link_libraries(mr_module_gimbal PUBLIC
     mr_device_motor
 )
 
-target_link_libraries(mr_module_arm INTERFACE
-    mr_robotics_arm
-    mr_device_motor
-)
 
 target_link_libraries(mr_module_cloudmusic PUBLIC
     mr_module_audio

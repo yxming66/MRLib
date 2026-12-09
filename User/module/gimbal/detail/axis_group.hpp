@@ -6,7 +6,8 @@
 
 namespace mr::module::gimbal::detail {
 
-// Internal actuator handling only. Modes and target semantics stay in each gimbal.
+// Shared motor lifecycle, feedback validation, limit enforcement and MIT output.
+// Concrete gimbals own all posture modes and target semantics.
 template <std::size_t AxisCount>
 class AxisGroup final {
  public:
@@ -29,6 +30,8 @@ class AxisGroup final {
     config_ = config;
     for (auto* axis : config_.axes) {
       const int8_t result = axis->Register();
+      // Include the failing axis in cleanup; Register() may have partially
+      // installed its bus endpoint before returning an error.
       ++registered_count_;
       if (result != DEVICE_OK) return Fault(Status::kDeviceError, result);
     }
@@ -64,13 +67,6 @@ class AxisGroup final {
     return Status::kOk;
   }
 
-  bool IsWithinLimits(const Angles& angles) const {
-    for (std::size_t i = 0; i < AxisCount; ++i)
-      if (!Finite(angles[i]) || angles[i] < config_.limits[i].min_rad ||
-          angles[i] > config_.limits[i].max_rad) return false;
-    return true;
-  }
-
   bool AreFinite(const Angles& angles) const {
     for (float angle : angles) if (!Finite(angle)) return false;
     return true;
@@ -86,9 +82,12 @@ class AxisGroup final {
     if (lifecycle_ != Lifecycle::kEnabled) return Status::kInvalidState;
     if (!Finite(dt_s) || dt_s < 1.0e-6f || dt_s > 0.1f)
       return Fault(Status::kInvalidArgument, DEVICE_ERR);
-    return ReadFeedback();
+    return ReadFeedback(true);
   }
 
+  // Stage every axis target before committing any axis. A bus failure can
+  // still leave a partial multi-axis transmission; Fault() then clears and
+  // relaxes all registered axes.
   Status WriteOutput(const Angles& target, const Angles& velocity = {}) {
     if (lifecycle_ != Lifecycle::kEnabled || !feedback_.valid) return Status::kInvalidState;
     if (!AreFinite(target) || !AreFinite(velocity))
@@ -120,21 +119,20 @@ class AxisGroup final {
   int8_t last_device_error() const { return last_device_error_; }
   int8_t last_relax_error() const { return last_relax_error_; }
 
-  // A concrete mechanism can reject a transition or a geometric constraint.
-  Status StopOnError(Status status) { return Fault(status, DEVICE_ERR); }
-
  private:
   static bool Finite(float value) { return component::math::is_finite_scalar(value); }
 
-  Status ReadFeedback() {
+  Status ReadFeedback(bool require_enabled = false) {
     feedback_ = {};
     for (std::size_t i = 0; i < AxisCount; ++i) {
       const int8_t result = config_.axes[i]->Update();
       const auto state = config_.axes[i]->GetState();
       feedback_.axes[i] = state;
       if (result != DEVICE_OK || !state.online || !state.feedback_valid ||
-          !state.position_valid || state.protocol_fault || !Finite(state.position_rad) ||
-          !Finite(state.velocity_rad_s) || !Finite(state.torque_nm))
+          !state.position_valid || state.protocol_fault ||
+          (require_enabled && state.protocol_state != mr::motor::MotorProtocolState::Enabled) ||
+          !Finite(state.position_rad) || !Finite(state.velocity_rad_s) ||
+          !Finite(state.torque_nm))
         return Fault(Status::kInvalidFeedback, result == DEVICE_OK ? DEVICE_ERR : result);
       feedback_.angles[i] = state.position_rad;
     }
@@ -156,6 +154,7 @@ class AxisGroup final {
     return result;
   }
 
+  // Keep the original failure status while attempting best-effort cleanup.
   Status Fault(Status status, int8_t error) {
     lifecycle_ = Lifecycle::kFault;
     last_device_error_ = error;

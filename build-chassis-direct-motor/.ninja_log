@@ -1,0 +1,5 @@
+# ninja log v7
+15	432	8178173897977909	CMakeFiles/mr_device_motor.dir/User/device/motor/protocol/rm_protocol.cpp.obj	25c9b08c4f3646d6
+25	488	8178173898083905	CMakeFiles/mr_device_motor.dir/User/device/motor/protocol/lz_protocol.cpp.obj	9b2e9c7731616832
+20	659	8178173898032411	CMakeFiles/mr_device_motor.dir/User/device/motor/protocol/dm_protocol.cpp.obj	4665bcd249d46d0d
+659	784	8178173904421486	libmr_device_motor.a	e9b5b4378110a964

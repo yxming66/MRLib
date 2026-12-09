@@ -3,6 +3,9 @@
 #if APP_EXAMPLE_ENABLE_IMU
 #include "app/imu_task.hpp"
 #endif
+#if APP_EXAMPLE_ENABLE_SHOOT
+#include "app/shoot.hpp"
+#endif
 #if APP_EXAMPLE_ENABLE_DR16
 #include "app/remote_control_task.hpp"
 #include "board/bindings.hpp"
@@ -34,8 +37,15 @@ void Task_Init(void* argument) {
   }
 #endif
 #if APP_EXAMPLE_ENABLE_IMU
-  if (!app::CreateImuTask()) {
+  if (!app::imu::CreateTask()) {
     g_app.state = APP_IMU_TASK_CREATE_FAILED;
+    osThreadExit();
+    return;
+  }
+#endif
+#if APP_EXAMPLE_ENABLE_SHOOT
+  if (!app::shoot::CreateShootTask()) {
+    g_app.state = APP_SHOOT_TASK_CREATE_FAILED;
     osThreadExit();
     return;
   }

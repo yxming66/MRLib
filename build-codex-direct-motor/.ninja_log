@@ -1,0 +1,15 @@
+# ninja log v7
+3	139	8177934537364064	CMakeFiles/mr_component_timer.dir/User/component/timer.cpp.obj	6cf246cade91743b
+9	478	8177934537424770	CMakeFiles/mr_device_motor.dir/User/device/motor/protocol/rm_protocol.cpp.obj	25c9b08c4f3646d6
+20	479	8177934537528109	CMakeFiles/mr_device_motor.dir/User/device/motor/protocol/lz_protocol.cpp.obj	9b2e9c7731616832
+15	271	8177935243709965	CMakeFiles/mr_module_gimbal.dir/User/module/gimbal/yaw_pitch_pitch_gimbal.cpp.obj	d14a6831d10319b6
+9	262	8177935243653669	CMakeFiles/mr_module_gimbal.dir/User/module/gimbal/yaw_pitch_gimbal.cpp.obj	2971d76be395a3dc
+140	481	8177934538730544	libmr_component_timer.a	68f3b014d24301a0
+15	789	8177934537477101	CMakeFiles/mr_device_motor.dir/User/device/motor/protocol/dm_protocol.cpp.obj	4665bcd249d46d0d
+789	926	8177934545216942	libmr_device_motor.a	e9b5b4378110a964
+272	352	8177935246275914	libmr_module_gimbal.a	aebc10569b1275cd
+37	1525	8177934537707264	CMakeFiles/mr_device_motor_controller.dir/User/device/motor/packages/controller/motor_controller.cpp.obj	af0c9e9eb16633e5
+1525	1626	8177934552581021	libmr_device_motor_controller.a	f2f6751b254fd54e
+6	608	8178167583335020	build.ninja	e020b2c6e5e43d38
+6	608	8178167583335020	D:/STM32Projects_HAL/Mrobot_Test_Version/MRLib/build-codex-direct-motor/cmake_install.cmake	e020b2c6e5e43d38
+18	29	8178167583833656	help	f02775a5f0efc01e

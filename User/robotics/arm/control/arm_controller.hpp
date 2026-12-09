@@ -3,6 +3,8 @@
 // The only high-level runtime controller in the standalone arm library.
 // It owns fixed-size planner state, but never knows about motors or buses.
 
+#include <limits>
+
 #include "../core/command.hpp"
 #include "../core/types.hpp"
 #include "../dynamics/gravity_compensation.hpp"
@@ -15,6 +17,7 @@
 #include "component/math/matrix.hpp"
 #include "component/math/scalar.hpp"
 #include "component/trajectory/online_trapezoid.hpp"
+#include "component/trajectory/quintic_blend.hpp"
 
 namespace mr::robotics::arm::control {
 
@@ -29,6 +32,8 @@ struct ArmControllerConfig {
   bool enable_gravity_compensation;
   bool hold_on_failure;
   bool enable_position_only_fallback;
+  // Measured slave speed below which the rest-to-rest alignment may begin.
+  Scalar joint_follow_stop_speed = 0.01f;  // rad/s or m/s, per joint type.
 
   ArmControllerConfig()
       : inverse_kinematics(),
@@ -88,7 +93,8 @@ class ArmController {
 
     const Scalar effective_dt_s = ResolveDt(dt_s);
     if (!mr::component::math::is_finite_scalar(effective_dt_s) || effective_dt_s <= 0.0f ||
-        !IsJointStateUsable(feedback) || !IsArmCommandFinite(command) ||
+        !IsJointStateUsable(feedback) ||
+        (command.mode != ControlMode::kFollowJointInput && !IsArmCommandFinite(command)) ||
         !IsControlModeValid(command.mode)) {
       return MakeFailureOutput(Status::kInvalidInput, output.current_pose);
     }
@@ -116,6 +122,8 @@ class ArmController {
           return UpdateStreamingCartesian(command, effective_dt_s, output.current_pose);
         }
         return UpdateCartesian(command, effective_dt_s, output.current_pose);
+      case ControlMode::kFollowJointInput:
+        return UpdateFollowJointInput(feedback, command, effective_dt_s, output.current_pose);
       default:
         return MakeFailureOutput(Status::kInvalidInput, output.current_pose);
     }
@@ -175,6 +183,7 @@ class ArmController {
            mr::component::math::is_positive_scalar(config.max_angular_velocity_rad_s) &&
            mr::component::math::is_positive_scalar(config.max_linear_acceleration_m_s2) &&
            mr::component::math::is_positive_scalar(config.max_angular_acceleration_rad_s2) &&
+           mr::component::math::is_positive_scalar(config.joint_follow_stop_speed) &&
            kinematics::IsInverseKinematicsOptionsValid(ik);
   }
 
@@ -184,6 +193,7 @@ class ArmController {
       case ControlMode::kHold:
       case ControlMode::kMoveJoint:
       case ControlMode::kMoveCartesian:
+      case ControlMode::kFollowJointInput:
         return true;
       default:
         return false;
@@ -228,6 +238,7 @@ class ArmController {
     joint_plan_active_ = false;
     cartesian_plan_active_ = false;
     active_mode_ = ControlMode::kDisabled;
+    joint_follow_phase_ = JointFollowPhase::kInactive;
     plan_elapsed_s_ = 0.0f;
   }
 
@@ -379,37 +390,155 @@ class ArmController {
     const auto ik = SolveCartesianIk(command.pose_target, command.position_only);
     if (!IsOk(ik.result.status)) return IkFailure(ik, current_pose);
 
+    auto output = TrackJointTarget(ik.result.position, command.effort_feedforward, dt_s,
+                                   ik.options.max_joint_step / dt_s, current_pose);
+    ik.Report(output);
+    return output;
+  }
+
+  ArmOutput<DoF> UpdateFollowJointInput(const JointState<DoF>& feedback,
+                                        const ArmCommand<DoF>& command, Scalar dt_s,
+                                        const Transform& current_pose) {
+    if (active_mode_ != ControlMode::kFollowJointInput) {
+      InvalidatePlans();
+      active_mode_ = ControlMode::kFollowJointInput;
+      joint_follow_phase_ = JointFollowPhase::kWaitingForSample;
+      hold_position_ = feedback.position;
+    }
+
+    const bool sample_valid = command.joint_follow_sample_valid &&
+                              safety::IsJointPositionSafe(model_, command.joint_target);
+    if (joint_follow_phase_ == JointFollowPhase::kWaitingForSample ||
+        joint_follow_phase_ == JointFollowPhase::kWaitingForTakeover) {
+      if (!sample_valid) {
+        joint_follow_phase_ = JointFollowPhase::kWaitingForSample;
+      } else if (!command.joint_follow_takeover) {
+        joint_follow_phase_ = JointFollowPhase::kWaitingForTakeover;
+      } else {
+        active_joint_target_ = command.joint_target;
+        joint_follow_phase_ = JointFollowPhase::kWaitingForStop;
+      }
+    }
+
+    if (joint_follow_phase_ == JointFollowPhase::kWaitingForStop && IsFeedbackStopped(feedback)) {
+      if (!BeginJointFollowAlignment(feedback.position)) {
+        return MakeFailureOutput(Status::kNumericalFailure, current_pose);
+      }
+    }
+
+    if (joint_follow_phase_ == JointFollowPhase::kAligning) {
+      return UpdateJointFollowAlignment(feedback, dt_s, current_pose);
+    }
+
+    if (joint_follow_phase_ != JointFollowPhase::kTracking) {
+      auto hold = MakePositionCommand(hold_position_, {}, {}, {}, true);
+      auto output = CompletePositionCommand(hold, current_pose, false, 0.0f, &feedback.position);
+      output.joint_follow_phase = joint_follow_phase_;
+      return output;
+    }
+
+    if (sample_valid) active_joint_target_ = command.joint_target;
+    auto output = TrackJointTarget(active_joint_target_, {}, dt_s,
+                                   std::numeric_limits<Scalar>::infinity(), current_pose,
+                                   &feedback.position);
+    output.joint_follow_phase = joint_follow_phase_;
+    return output;
+  }
+
+  bool IsFeedbackStopped(const JointState<DoF>& feedback) const {
+    for (int index = 0; index < DoF; ++index) {
+      const Scalar stop_speed = std::fmin(config_.joint_follow_stop_speed,
+                                         model_.Joint(index).limits.max_velocity);
+      if (std::fabs(feedback.velocity(index, 0)) > stop_speed) return false;
+    }
+    return true;
+  }
+
+  bool BeginJointFollowAlignment(const JointVector<DoF>& start) {
+    double duration = 0.0;
+    for (int index = 0; index < DoF; ++index) {
+      const auto& limits = model_.Joint(index).limits;
+      const double travel = static_cast<double>(active_joint_target_(index, 0)) - start(index, 0);
+      const double axis_duration = mr::comp::traj::quintic_blend_duration_from_limits(
+          travel, limits.max_velocity, limits.max_acceleration);
+      if (axis_duration < 0.0) return false;
+      duration = std::fmax(duration, axis_duration);
+    }
+    hold_position_ = start;
+    follow_alignment_duration_s_ = duration;
+    follow_alignment_elapsed_s_ = 0.0;
+    joint_follow_phase_ = JointFollowPhase::kAligning;
+    return true;
+  }
+
+  ArmOutput<DoF> UpdateJointFollowAlignment(const JointState<DoF>& feedback, Scalar dt_s,
+                                            const Transform& current_pose) {
+    JointVector<DoF> position = active_joint_target_;
+    JointVector<DoF> velocity{};
+    JointVector<DoF> acceleration{};
+    const auto sample = mr::comp::traj::sample_quintic_blend(
+        follow_alignment_elapsed_s_, follow_alignment_duration_s_);
+    if (!sample.valid) return MakeFailureOutput(Status::kNumericalFailure, current_pose);
+    if (!sample.finished) {
+      for (int index = 0; index < DoF; ++index) {
+        const double start = hold_position_(index, 0);
+        const double travel = static_cast<double>(active_joint_target_(index, 0)) - start;
+        position(index, 0) = static_cast<Scalar>(start + travel * sample.s);
+        velocity(index, 0) = static_cast<Scalar>(travel * sample.ds);
+        acceleration(index, 0) = static_cast<Scalar>(travel * sample.dds);
+      }
+    }
+
+    auto command = MakePositionCommand(position, velocity, acceleration, {}, true);
+    auto output = CompletePositionCommand(command, current_pose, false, 0.0f, &feedback.position);
+    if (!IsOk(output.status)) return output;
+    if (sample.finished) {
+      joint_follow_phase_ = JointFollowPhase::kTracking;
+    } else {
+      follow_alignment_elapsed_s_ += dt_s;
+    }
+    output.joint_follow_phase = joint_follow_phase_;
+    return output;
+  }
+
+  ArmOutput<DoF> TrackJointTarget(const JointVector<DoF>& target,
+                                  const JointVector<DoF>& effort_feedforward, Scalar dt_s,
+                                  Scalar max_tracking_velocity, const Transform& current_pose,
+                                  const JointVector<DoF>* gravity_feedback = nullptr) {
     JointVector<DoF> position = last_safe_position_;
     JointVector<DoF> velocity = last_safe_velocity_;
     JointVector<DoF> acceleration;
-    bool step_limited = false;
+    bool reached = true;
     for (int index = 0; index < DoF; ++index) {
       const auto& limits = model_.Joint(index).limits;
-      const Scalar max_velocity = std::fmin(limits.max_velocity, ik.options.max_joint_step / dt_s);
+      const Scalar max_velocity = std::fmin(limits.max_velocity, max_tracking_velocity);
       const auto axis = mr::comp::traj::update_trapezoid_axis(
-          last_safe_position_(index, 0), ik.result.position(index, 0), &velocity(index, 0),
+          last_safe_position_(index, 0), target(index, 0), &velocity(index, 0),
           max_velocity, limits.max_acceleration, dt_s, 1.0e-6f);
       if (!axis.valid) return MakeFailureOutput(Status::kLimitViolation, current_pose);
       position(index, 0) = axis.position;
       acceleration(index, 0) = static_cast<Scalar>(
           (static_cast<double>(velocity(index, 0)) - last_safe_velocity_(index, 0)) / dt_s);
-      step_limited = step_limited || !axis.reached;
+      reached = reached && axis.reached;
     }
 
     JointCommand<DoF> joint_command =
-        MakePositionCommand(position, velocity, acceleration, command.effort_feedforward, true);
+        MakePositionCommand(position, velocity, acceleration, effort_feedforward, true);
     // Clamping a position here would break the velocity/acceleration contract.
     if (!safety::IsJointCommandWithinLimits(model_, joint_command))
       return MakeFailureOutput(Status::kLimitViolation, current_pose);
-    auto output = CompletePositionCommand(joint_command, current_pose, !step_limited);
-    ik.Report(output);
-    return output;
+    return CompletePositionCommand(joint_command, current_pose, reached, 0.0f, gravity_feedback);
   }
 
   ArmOutput<DoF> CompletePositionCommand(JointCommand<DoF> command,
                                          const Transform& current_pose, bool reached,
-                                         Scalar plan_step_s = 0.0f) {
-    const Status status = AddGravityCompensation(command.position, &command.effort_feedforward);
+                                         Scalar plan_step_s = 0.0f,
+                                         const JointVector<DoF>* gravity_feedback = nullptr) {
+    // Joint-input following always compensates gravity at the measured posture.
+    const Status status = gravity_feedback != nullptr || config_.enable_gravity_compensation
+        ? AddGravityCompensation(gravity_feedback ? *gravity_feedback : command.position,
+                                 &command.effort_feedforward)
+        : Status::kOk;
     if (!IsOk(status)) return MakeFailureOutput(status, current_pose);
 
     auto output = FinishCommand(status, command, current_pose, reached);
@@ -441,9 +570,6 @@ class ArmController {
                                 JointVector<DoF>* effort_feedforward) const {
     if (effort_feedforward == nullptr || !IsJointVectorFinite(*effort_feedforward)) {
       return Status::kInvalidInput;
-    }
-    if (!config_.enable_gravity_compensation) {
-      return Status::kOk;
     }
     const dynamics::GravityResult<DoF> gravity =
         dynamics::ComputeGravityCompensation(model_, position);
@@ -488,6 +614,9 @@ class ArmController {
   Transform active_cartesian_target_;
   ControlMode active_mode_;
   Scalar plan_elapsed_s_;
+  double follow_alignment_elapsed_s_ = 0.0;
+  double follow_alignment_duration_s_ = 0.0;
+  JointFollowPhase joint_follow_phase_ = JointFollowPhase::kInactive;
   bool initialized_;
   bool configured_;
   bool joint_plan_active_ = false;

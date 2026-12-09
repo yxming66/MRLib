@@ -10,18 +10,31 @@ enum class ControlMode : uint8_t {
   kHold,
   kMoveJoint,
   kMoveCartesian,
+  kFollowJointInput,
+};
+
+enum class JointFollowPhase : uint8_t {
+  kInactive,
+  kWaitingForStop,
+  kAligning,
+  kTracking,
+  kWaitingForSample,
+  kWaitingForTakeover,
 };
 
 template <int DoF>
 struct ArmCommand {
   ControlMode mode;
+  // Desired joint coordinates: rad for revolute joints, m for prismatic joints.
   JointVector<DoF> joint_target;
   Transform pose_target;  // T_world_tool: tool pose expressed in the model world frame.
-  JointVector<DoF> effort_feedforward;
+  JointVector<DoF> effort_feedforward;  // Ignored in kFollowJointInput.
   bool position_only;
   // A streaming Cartesian target is updated every control cycle. It uses a
   // bounded IK target with per-joint velocity/acceleration-limited tracking.
   bool streaming_cartesian;
+  bool joint_follow_sample_valid = false;  // App supplies a fresh, mapped sample in joint_target.
+  bool joint_follow_takeover = false;      // App requests takeover once the master is stationary.
 
   ArmCommand()
       : mode(ControlMode::kDisabled),
@@ -41,6 +54,7 @@ struct ArmOutput {
   bool position_only_fallback;
   Status primary_ik_status;  // Initial solve status, before an explicitly enabled fallback.
   bool near_singularity;
+  JointFollowPhase joint_follow_phase = JointFollowPhase::kInactive;
 
   ArmOutput()
       : status(Status::kNotConfigured),

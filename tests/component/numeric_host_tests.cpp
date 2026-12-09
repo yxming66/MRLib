@@ -7,6 +7,7 @@
 #include "component/math/matrix.hpp"
 #include "component/trajectory/cubic_blend.hpp"
 #include "component/trajectory/online_trapezoid.hpp"
+#include "component/trajectory/quintic_blend.hpp"
 #include "component/trajectory/s_curve.hpp"
 #include "component/trajectory/trapezoid.hpp"
 
@@ -127,6 +128,28 @@ static void Trajectories() {
   assert(velocity == old);
   assert(!tr::sample_cubic_blend(NAN, 1).valid);
   assert(tr::cubic_blend_duration_from_limits(1, 1, 1, NAN) < 0);
+
+  for (const double distance : {-2.0, 0.1, 10.0}) {
+    const double duration = tr::quintic_blend_duration_from_limits(distance, 2.0, 3.0);
+    assert(duration > 0.0);
+    const auto start = tr::sample_quintic_blend(0.0, duration);
+    const auto end = tr::sample_quintic_blend(duration, duration);
+    assert(start.valid && !start.finished && start.s == 0 && start.ds == 0 && start.dds == 0);
+    assert(end.valid && end.finished && end.s == 1 && end.ds == 0 && end.dds == 0);
+    double progress = start.s;
+    for (int k = 1; k < 1000; ++k) {
+      const auto sample = tr::sample_quintic_blend(duration * k / 1000.0, duration);
+      assert(sample.valid && sample.s >= progress && sample.s < 1.0);
+      assert(std::fabs(distance * sample.ds) <= 2.0 + 1e-10);
+      assert(std::fabs(distance * sample.dds) <= 3.0 + 1e-10);
+      progress = sample.s;
+    }
+  }
+  assert(tr::quintic_blend_duration_from_limits(0, 1, 1) == 0);
+  assert(tr::sample_quintic_blend(0, 0).finished);
+  assert(tr::quintic_blend_duration_from_limits(1, 0, 1) < 0);
+  assert(!tr::sample_quintic_blend(NAN, 1).valid);
+  assert(!tr::sample_quintic_blend(1, -1).valid);
 }
 
 int main() {

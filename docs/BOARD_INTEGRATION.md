@@ -9,7 +9,7 @@ add_executable(robot_firmware board/main.c app/robot.cpp)
 target_link_libraries(robot_firmware PRIVATE
     cube_platform board_adapter
     mr::module_chassis mr::device_motor
-    mr::module_arm mr::device_joint)
+    mr::robotics_arm)
 ```
 
 cube_platform/board_adapter 由项目提供实际源文件、HAL include、芯片宏及 BSP 实现。链接哪些模块和设备，应与 app 实际使用一致。公共依赖由库的 CMake target 传递。
@@ -18,7 +18,7 @@ cube_platform/board_adapter 由项目提供实际源文件、HAL include、芯�
 
 - board/bindings.hpp：选择实际 CAN、UART 等资源。UART/FDCAN 在 Cube 初始化后调用 BSP_UART_Configure/BSP_FDCAN_Configure 登记，再通过各自 FindEndpoint 查找，不在全局构造阶段缓存查找结果。
 - app/robot_params.hpp：单位明确的 PID、几何、方向、传动比、零点、限位、控制周期等。库 Config 类型做初始化校验。
-- app/*_assembly.hpp/.cpp：普通 C++ 对象创建与连接，不需要公共装配基类或运行期注册系统。机械臂固定 Arm<N>，设备静态持有。
+- app/*_assembly.hpp/.cpp：普通 C++ 对象创建与连接，不需要公共装配基类或运行期注册系统。机械臂使用固定维度 ArmModel<N>，设备由 App 静态持有。
 - app/tasks：手写或复制任务示例，直接调用 Init/Step/Fault 或反馈/控制/提交接口。不同项目自由选择队列、通知、调度与故障策略。
 
 完整例子见 [H7 工程](../examples/h7_integration/README.md)，较小的任务例子见 [底盘任务](../examples/chassis_task/README.md)。复制示例后修改的文件完全归项目所有，没有重新生成或覆盖流程。

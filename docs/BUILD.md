@@ -69,7 +69,6 @@ timer 已登记为 mr::component_timer；姿态估计与告警服务尚未登记
 | Target | 用途 |
 | --- | --- |
 | `mr::device_joint_interface` | 通用执行器与关节接口 |
-| `mr::module_arm` | 外部装配的固定关节数 `Arm<N>` |
 | `mr::module_audio` | C11 音符播放状态机，无设备依赖 |
 | `mr::module_cloudmusic` | 外部播放列表与曲目控制，依赖 module_audio |
 

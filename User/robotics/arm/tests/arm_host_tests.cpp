@@ -722,6 +722,106 @@ int main() {
                   safe_before_unreachable[1][0], 2.0e-3f),
          "failed Cartesian move holds last safe position");
 
+  // Mapped input is an online target: new samples do not restart a move.
+  using mr::robotics::arm::ControlMode;
+  using mr::robotics::arm::Status;
+  mr::robotics::arm::control::ArmControllerConfig<1> follow_config;
+  mr::robotics::arm::control::ArmController<1> follower(gravity_model, follow_config);
+  mr::robotics::arm::JointState<1> local_feedback;
+  local_feedback.position[0][0] = 0.4f;
+  local_feedback.valid = true;
+  auto follow_gravity = ComputeGravityCompensation(gravity_model, local_feedback.position);
+  mr::robotics::arm::ArmCommand<1> follow_command;
+  follow_command.mode = ControlMode::kFollowJointInput;
+  follow_command.effort_feedforward[0][0] = 20.0f;
+  using mr::robotics::arm::JointFollowPhase;
+  const float follow_dt = 0.01f;
+  follow_command.joint_follow_takeover = true;
+  follow_command.joint_target[0][0] = std::numeric_limits<Scalar>::quiet_NaN();
+  auto alignment = follower.Update(local_feedback, follow_command, follow_dt);
+  Expect(alignment.status == Status::kOk &&
+             alignment.joint_follow_phase == JointFollowPhase::kWaitingForSample,
+         "takeover without a valid sample keeps waiting");
+  follow_command.joint_follow_takeover = false;
+  follow_command.joint_follow_sample_valid = true;
+  follow_command.joint_target[0][0] = 0.7f;
+  alignment = follower.Update(local_feedback, follow_command, follow_dt);
+  Expect(alignment.joint_follow_phase == JointFollowPhase::kWaitingForTakeover &&
+             alignment.joint_command.position[0][0] == 0.4f,
+         "valid sample without takeover holds the local arm");
+  follow_command.joint_follow_takeover = true;
+  follow_command.joint_target[0][0] = 4.0f;
+  alignment = follower.Update(local_feedback, follow_command, follow_dt);
+  Expect(alignment.status == Status::kOk &&
+             alignment.joint_follow_phase == JointFollowPhase::kWaitingForSample,
+         "out of range sample cannot start takeover");
+  follow_command.joint_target[0][0] = 0.8f;
+  local_feedback.velocity[0][0] = 0.05f;
+  alignment = follower.Update(local_feedback, follow_command, follow_dt);
+  Expect(alignment.joint_follow_phase == JointFollowPhase::kWaitingForStop &&
+             alignment.joint_command.position[0][0] == 0.4f,
+         "alignment waits for the slave to stop");
+  local_feedback.velocity[0][0] = 0.0f;
+  follow_command.joint_follow_takeover = false;
+  follow_command.joint_target[0][0] = 1.4f;
+  alignment = follower.Update(local_feedback, follow_command, follow_dt);
+  Expect(alignment.joint_follow_phase == JointFollowPhase::kAligning &&
+             alignment.joint_command.position[0][0] == 0.4f &&
+             alignment.joint_command.velocity[0][0] == 0.0f &&
+             alignment.joint_command.acceleration[0][0] == 0.0f,
+         "quintic alignment starts at rest at the measured posture");
+  for (int step = 0; step < 250 &&
+       alignment.joint_follow_phase == JointFollowPhase::kAligning; ++step) {
+    alignment = follower.Update(local_feedback, follow_command, follow_dt);
+    Expect(alignment.status == Status::kOk &&
+               IsJointCommandWithinLimits(gravity_model, alignment.joint_command),
+           "quintic alignment respects model limits");
+    Expect(Near(alignment.joint_command.effort_feedforward[0][0],
+                follow_gravity.effort[0][0], 1.0e-5f),
+           "quintic alignment uses measured gravity compensation");
+  }
+  Expect(alignment.joint_follow_phase == JointFollowPhase::kTracking &&
+             alignment.joint_command.position[0][0] == 0.8f &&
+             alignment.joint_command.velocity[0][0] == 0.0f &&
+             alignment.joint_command.acceleration[0][0] == 0.0f,
+         "alignment reaches the latched target before tracking the next sample");
+
+  float previous_velocity = 0.0f;
+  for (int step = 0; step < 80; ++step) {
+    follow_command.joint_target[0][0] = step < 30 ? 1.4f + step * 0.004f : -0.8f;
+    const auto output = follower.Update(local_feedback, follow_command, follow_dt);
+    const auto& joint = output.joint_command;
+    Expect(output.status == Status::kOk && joint.valid, "mapped joint input accepted");
+    Expect(IsJointCommandWithinLimits(gravity_model, joint), "mapped tracking respects limits");
+    Expect(Near(joint.effort_feedforward[0][0], follow_gravity.effort[0][0], 1.0e-5f),
+           "mapped tracking uses measured gravity even with global gravity off");
+    const float velocity = joint.velocity[0][0];
+    Expect(std::fabs(velocity - previous_velocity) <= 0.04001f,
+           "mapped tracking bounds acceleration through reversal");
+    if (step == 0) {
+      Expect(joint.position[0][0] > 0.8f && joint.position[0][0] < 0.801f,
+             "mapped tracking continues from the alignment endpoint");
+    } else if (step == 29) {
+      Expect(joint.position[0][0] > 0.95f, "changing mapped targets still advance the plan");
+    } else if (step == 79) {
+      Expect(velocity < 0.0f, "mapped tracking reverses without a velocity jump");
+    }
+    previous_velocity = velocity;
+  }
+  follow_command.joint_target[0][0] = 4.0f;
+  const auto invalid_sample = follower.Update(local_feedback, follow_command, follow_dt);
+  Expect(invalid_sample.status == Status::kOk &&
+             invalid_sample.joint_follow_phase == JointFollowPhase::kTracking &&
+             invalid_sample.joint_command.velocity[0][0] < 0.0f,
+         "tracking ignores an out of range update and keeps the last accepted target");
+  mr::robotics::arm::ArmCommand<1> follow_hold_command;
+  follow_hold_command.mode = ControlMode::kHold;
+  follower.Update(local_feedback, follow_hold_command, follow_dt);
+  follow_command.joint_target[0][0] = 1.0f;
+  Expect(follower.Update(local_feedback, follow_command, follow_dt).joint_follow_phase ==
+             JointFollowPhase::kWaitingForTakeover,
+         "reentering follow mode requires a new takeover request");
+
   if (failures != 0) {
     std::printf("arm host tests failed: %d\n", failures);
     return 1;

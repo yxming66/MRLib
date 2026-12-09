@@ -18,7 +18,11 @@ struct FakeActuator final : mr::motor::IMotor {
   FakeActuator() { state.online = state.feedback_valid = state.position_valid = true; }
   float target = 0, target_velocity = 0, kp = 0, kd = 0;
   int8_t Register() override { ++registered; return register_result; }
-  int8_t Enable() override { ++enabled; return enable_result; }
+  int8_t Enable() override {
+    ++enabled;
+    if (enable_result == DEVICE_OK) state.protocol_state = mr::motor::MotorProtocolState::Enabled;
+    return enable_result;
+  }
   int8_t Update() override { return update_result; }
   int8_t Relax() override { ++relaxed; pending = false; return DEVICE_OK; }
   int8_t SetZero() override { return DEVICE_OK; }

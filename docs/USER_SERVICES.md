@@ -116,11 +116,10 @@ DM/LZ 协议按电机输出轴的 rad、rad/s、Nm 通信，只换算机构附�
 
 `motor::MotorState` 保存电机安装配置换算后的机构输出端位置（rad）、速度（rad/s）和力矩（N·m）。调用 `Update()` 刷新反馈，再通过 `GetState()` 读取状态；`MotorInstallSpec::external_ratio` 与电机自身减速比只在 motor 层参与换算。`motor::IMotor` 为不同电机及控制器提供统一的注册、更新、位置/速度/力矩/MIT 控制和命令提交接口。云台与机械臂直接绑定 IMotor，不再经过 device joint 适配层。
 
-## 通用机械臂模块装配边界
+## 机械臂算法接入
 
-`module/arm/arm.hpp` 提供 `mr::module::arm::Arm<N>`，通过 `Config` 复制 robotics 模型、规划参数和关节增益，绑定 app 持有的 motor 数组。初始化只注册；有效反馈后显式 Enable。每周期依次 UpdateFeedback、SetCommand、Step、CommitOutput；错误锁存为 Fault 并清除待发控制，修复后重新采样并显式 Enable。详细生命周期、坐标单位和迁移说明见 `User/module/arm/README.md`。
+App 直接调用 `robotics/arm` 的运动学、动力学、轨迹规划和控制接口，并通过 IMotor 管理反馈、使能、控制和提交。CMake 链接 `mr::robotics_arm` 与 `mr::device_motor`。
 
-旧三轴参数和遥控映射已迁到 `examples/three_axis_arm/app`；公共模块不包含具体电机、工厂后备路径、机器人几何或遥控策略。CMake 目标为 `mr_module_arm`，应用需提供自己的 board、设备、调度和输入超时策略。
 ## 音乐播放与资源边界
 
 `Audio_Player` 接收音符输出回调和毫秒时间；`CloudMusic` 接收显式播放列表与控制事件。二者不包含 PWM、RTOS、DR16 或固定曲库。蜂鸣器设备仅保留硬件输出；原设备内播放状态机已删除。曲谱位于 `resources/music` 并按单曲编译，遥控手势和输出接入位于 `examples/music/app`。CMake 可分别链接 `mr_module_audio`、`mr_module_cloudmusic`；不会传递曲库。生命周期、错误、暂停和时间约定见 `User/module/cloudmusic/README.md`。

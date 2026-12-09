@@ -19,12 +19,13 @@
 | app/gimbal_task.cpp/.hpp | yaw-pit 双轴云台周期任务示例 | yaw/pitch 电机、IMU/命令/状态适配 |
 | app/remote_control_task.cpp/.hpp | DR16 阻塞接收及受保护的最新快照 | UART/DMA、遥控端点和任务启动 |
 | app/cmd_center.cpp/.hpp | 输入有效性、模式回调、多来源路由及仲裁 | 选源策略、命令映射、NUC 快照绑定和模块输出 |
-| app/imu_task.cpp/.hpp | 可选的 BMI088 六轴采样任务 | SPI/GPIO 端点、安装坐标、陀螺仪偏置，见 [IMU 接入](app/imu_task.md) |
+| app/imu_task.cpp/.hpp | 可选的 BMI088 采集、静止校准和姿态估计任务 | SPI/GPIO 端点、安装坐标、陀螺仪偏置，见 [IMU 接入](app/imu_task.md) |
+| app/shoot.cpp/.hpp | 可选的摩擦轮与拨弹机构控制任务 | CAN 端点、电机 ID/方向、PID 和热量参数，见 [射击任务](app/shoot.md) |
 | app/app_messages.hpp | 本板任务通信数据结构 | 命令和反馈内容 |
 | app/app_init.cpp/.h | 初始化线程入口与创建业务任务 | 本板要启动的任务 |
 | cmake/mr_sources.cmake | 显式源码和库 target 清单 | 相对库路径、选用的外设和功能 |
 
-每个板子分别拥有 board、app、Cube 工程和构建目标，公共库在机器人仓库 libraries 中保留一份。只复制需要的文件；UART/GPIO/SPI/PWM 是独立可选项。
+每个板子分别拥有 board、app、Cube 工程和构建目标，公共库在机器人仓库 libraries 中保留一份。只复制需要的文件；UART/GPIO/SPI/PWM 是独立可选项。各任务源文件在包含 app/robot_config.hpp 前定义自己的 MRLIB_APP_*_TASK 宏；mr_sources.cmake 也会根据所选任务把宏传给整个固件目标。这样集中配置头会启用当前项目实际使用的任务参数段。独立复制某个任务文件时，源文件中的默认宏也能启用它自己的参数段。新增任务参数时，把参数放入 robot_config.hpp 的对应宏区，不要散落在任务实现中。
 
 ## 复制与构建接入
 
@@ -126,7 +127,7 @@ DR16 驱动等待 UART/DMA 完成事件，不能放进 1～2 ms 的 `PeriodicTas
 
 ## 板载 IMU
 
-板载 BMI088 使用独立采集任务。配置 `-DMR_EXAMPLE_ENABLE_IMU=ON` 前，按 [IMU 接入说明](app/imu_task.md) 配置 SPI2、数据就绪中断和 DMA。
+板载 BMI088 使用独立采集任务。配置 `-DMR_EXAMPLE_ENABLE_IMU=ON` 前，按 [IMU 接入说明](app/imu_task.md) 配置 SPI2、数据就绪中断和 DMA。IMU 源文件定义 `MRLIB_APP_IMU_TASK`，对应校准、坐标变换和任务参数由 `robot_config.hpp` 启用。
 
 ## 当前底盘示例的范围
 
@@ -155,3 +156,8 @@ chassis_task.cpp 使用 ChassisApplication::Init/Step/Fault；CreateChassisTask 
 ## Yaw-pit 云台任务
 
 `app/gimbal_task.cpp` 是基础双轴 yaw-pit 示例，不含折叠等机构特有流程。复制到需要云台的板级 app 后，在本板 `Task_Init` 中创建静态 Gimbal/GimbalTask，配置两个执行器并实现 `GimbalTaskIo` 回调；该板 CMake 再加入 `app/gimbal_task.cpp`，并链接 `mr::module_gimbal` 和对应关节/电机目标。IMU 世界 yaw 用于底盘旋转补偿，pitch 目标使用速率限制。折叠等额外需求由具体项目 app 自行实现。
+
+
+## 射击任务
+
+`MR_EXAMPLE_ENABLE_SHOOT=ON` 会加入射击控制任务并在 `Task_Init` 中创建它。任务源文件通过 `MRLIB_APP_SHOOT_TASK` 启用 `robot_config.hpp` 中的射击参数。板上须登记相应 CAN 端点，并按实际摩擦轮、拨弹电机和机械结构校验 ID、方向及控制参数；该示例初值不可直接视为已调试参数。参见 [射击任务接入说明](app/shoot.md)。

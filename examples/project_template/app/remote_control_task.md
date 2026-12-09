@@ -7,7 +7,7 @@ RemoteControlTask 独立阻塞等待 UART DMA 通知，将数据转成 RemoteInp
 1. Cube 配置 UART 为 DR16 的 100 kbaud、8 个有效数据位、偶校验、1 停止位。STM32 HAL 通常需 9 位字长加偶校验才能得到 8 个有效数据位。启用 RX DMA normal 模式及 UART/DMA 中断。
 2. 修改 board/uart_endpoints.c 的句柄和名称，与 board::bindings::kRemoteUart 一致。在全部 MX 初始化之后、启动调度器前调用 Board_RegisterUartEndpoints。
 3. 链接脚本将驱动的 .dma_buffer 放在 DMA 可访问 SRAM，不能放 DTCM。启动接收任务前安装 BSP_DMA_Configure 校验和缓存维护钩子，满足 User/bsp/dma.h 的契约。缺少钩子时 BSP 拒绝 DMA；模板不替项目猜测内存布局。
-4. 复制模板 CMake 后，配置时添加 -DMR_EXAMPLE_ENABLE_DR16=ON。它加入接收任务、dr16.c、BSP UART/DMA、UART 登记源，并启用 Task_Init 的启动代码。
+4. 复制模板 CMake 后，配置时添加 -DMR_EXAMPLE_ENABLE_DR16=ON。它加入接收任务、dr16.c、BSP UART/DMA、UART 登记源，并启用 Task_Init 的启动代码。DR16 任务源文件定义 `MRLIB_APP_REMOTE_TASK`，接收栈、DMA 等待时间和离线重试时间由 `robot_config.hpp` 集中配置。
 
 Task_Init 已包含启动调用及返回值检查：
 
