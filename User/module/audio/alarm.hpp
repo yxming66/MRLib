@@ -67,9 +67,13 @@ class Alarm {
     return output_;
   }
  private:
+  // 报警频率、占空比、节奏及请求超时配置。
   AlarmConfig config_{};
+  // 最近一次计算得到的蜂鸣器输出。
   AlarmOutput output_{};
+  // 当前提示开始时刻与必须保持的最短时长。
   uint32_t start_ms_ = 0, minimum_ms_ = 0;
+  // 报警器是否已完成有效配置。
   bool configured_ = false;
 };
 }  // namespace mr::module::audio

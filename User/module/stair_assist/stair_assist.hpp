@@ -204,11 +204,17 @@ class StairAssist final {
             devices_.left_track, devices_.right_track};
   }
 
+  // 楼梯辅助机构的角度、行程、速度和反馈超时配置。
   Config config_{};
+  // 前摆轴、后支撑轴和左右履带设备绑定。
   Devices devices_{};
+  // 最近一次接收的机构运动目标。
   Command command_{};
+  // 最近一次采集的四组机构反馈。
   Feedback feedback_{};
+  // 模块注册、运行或故障状态。
   State state_ = State::kUnregistered;
+  // 是否存在尚未提交的电机输出命令。
   bool output_pending_ = false;
 };
 

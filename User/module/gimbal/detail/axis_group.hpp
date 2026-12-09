@@ -12,6 +12,7 @@ template <std::size_t AxisCount>
 class AxisGroup final {
  public:
   using Angles = std::array<float, AxisCount>;
+  using Command = AxisCommand<AxisCount>;
   AxisGroup() = default;
   AxisGroup(const AxisGroup&) = delete;
   AxisGroup& operator=(const AxisGroup&) = delete;
@@ -48,7 +49,8 @@ class AxisGroup final {
       const int8_t next = axis->Enable();
       if (next != DEVICE_OK) return Fault(Status::kDeviceError, next);
     }
-    command_ = ClampAngles(feedback_.angles);
+    command_ = {};
+    command_.position_rad = ClampAngles(feedback_.angles);
     lifecycle_ = Lifecycle::kEnabled;
     return Status::kOk;
   }
@@ -88,15 +90,17 @@ class AxisGroup final {
   // Stage every axis target before committing any axis. A bus failure can
   // still leave a partial multi-axis transmission; Fault() then clears and
   // relaxes all registered axes.
-  Status WriteOutput(const Angles& target, const Angles& velocity = {}) {
+  Status WriteOutput(const Angles& target, const Angles& velocity = {},
+                     const Angles& acceleration = {}) {
     if (lifecycle_ != Lifecycle::kEnabled || !feedback_.valid) return Status::kInvalidState;
-    if (!AreFinite(target) || !AreFinite(velocity))
+    if (!AreFinite(target) || !AreFinite(velocity) || !AreFinite(acceleration))
       return Fault(Status::kInvalidArgument, DEVICE_ERR);
     // Software limits constrain commands; crossing a limit does not relax motors.
     const auto bounded = ClampAngles(target);
+    Angles applied_velocity = velocity;
     for (std::size_t i = 0; i < AxisCount; ++i) {
       const auto& gains = config_.gains[i];
-      float target_velocity = velocity[i];
+      float& target_velocity = applied_velocity[i];
       if ((bounded[i] <= config_.limits[i].min_rad && target_velocity < 0.0f) ||
           (bounded[i] >= config_.limits[i].max_rad && target_velocity > 0.0f))
         target_velocity = 0.0f;
@@ -108,14 +112,16 @@ class AxisGroup final {
       const int8_t result = axis->CommitCommand();
       if (result != DEVICE_OK) return Fault(Status::kDeviceError, result);
     }
-    command_ = bounded;
+    command_.position_rad = bounded;
+    command_.velocity_rad_s = applied_velocity;
+    command_.acceleration_rad_s2 = acceleration;
     feedback_.valid = false;
     return Status::kOk;
   }
 
   Lifecycle lifecycle() const { return lifecycle_; }
   const AxisFeedback<AxisCount>& feedback() const { return feedback_; }
-  const Angles& command() const { return command_; }
+  const Command& command() const { return command_; }
   int8_t last_device_error() const { return last_device_error_; }
   int8_t last_relax_error() const { return last_relax_error_; }
 
@@ -164,13 +170,21 @@ class AxisGroup final {
     return status;
   }
 
+  // 注册时保存的轴、电机增益和软件角度限位。
   AxisConfig<AxisCount> config_{};
+  // 最近一次采样到的各轴状态与角度。
   AxisFeedback<AxisCount> feedback_{};
-  Angles command_{};
+  // 最近一次记录的三类命令分量；仅位置和速度进入当前 MIT 输出。
+  Command command_{};
+  // 轴组注册、使能、故障等生命周期状态。
   Lifecycle lifecycle_ = Lifecycle::kUninitialized;
+  // 已成功调用 Register 的轴数，故障清理时据此遍历。
   std::size_t registered_count_ = 0;
+  // 所有轴是否完成注册；部分注册失败后禁止重新启用。
   bool registration_complete_ = false;
+  // 最近一次设备操作的错误码。
   int8_t last_device_error_ = DEVICE_OK;
+  // 最近一次尝试释放全部已注册电机时的错误码。
   int8_t last_relax_error_ = DEVICE_OK;
 };
 

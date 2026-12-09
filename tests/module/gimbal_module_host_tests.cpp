@@ -56,6 +56,9 @@ YawPitchPitchGimbal::Config ThreeConfig(FakeActuator& yaw, FakeActuator& p1,
   config.limits[2] = {-0.8f, 1.5707963f};
   config.low_fire_pitch1_rad = 0.4f;
   config.high_fire_pitch1_rad = 1.1f;
+  config.transition_joint_speed_rad_s = 0.3f;
+  config.position_tolerance_rad = 0.05f;
+  config.settle_time_s = 0.1f;
   return config;
 }
 
@@ -128,7 +131,7 @@ void TestThreeAxisModes() {
     follow();
     const float measured_p1 = p1.state.position_rad;
     assert(gimbal.Update(0.01f) == Status::kOk);
-    assert(std::fabs(p1.target - old) <= config.posture_speed_rad_s * 0.01f + 1e-5f);
+    assert(std::fabs(p1.target - old) <= config.transition_joint_speed_rad_s * 0.01f + 1e-5f);
     if (!gimbal.pitch2_control_ready())
       assert(std::fabs(p2.target - measured_p1) < 0.007f);
   }
@@ -150,7 +153,11 @@ void TestThreeAxisModes() {
   assert(Near(p1.target, config.high_fire_pitch1_rad));
   assert(Near(p2.target, config.high_fire_pitch1_rad));
   assert(gimbal.SetTargetVelocity({1.25f, 0.0f, -0.75f}) == Status::kOk);
+  assert(gimbal.SetTargetAcceleration({0.5f, 0.0f, -0.25f}) == Status::kOk);
   tick();
+  assert(Near(gimbal.command().position_rad[2], config.high_fire_pitch1_rad));
+  assert(Near(gimbal.command().velocity_rad_s[0], 1.25f));
+  assert(Near(gimbal.command().acceleration_rad_s2[2], -0.25f));
   assert(Near(yaw.target_velocity, 1.25f));
   assert(Near(p1.target_velocity, 0.0f));
   assert(Near(p2.target_velocity, -0.75f));
@@ -187,7 +194,7 @@ void TestVisionPitchTracksDuringPostureTransition() {
   tick();
   assert(gimbal.stage() == YawPitchPitchGimbal::Stage::kLeveling);
   assert(Near(yaw.target, 0.2f));
-  const float max_transition_step = config.posture_speed_rad_s * 0.01f;
+  const float max_transition_step = config.transition_joint_speed_rad_s * 0.01f;
   assert(p1.target > 0.0f && p1.target <= max_transition_step + 1.0e-5f);
   assert(p2.target > 0.0f && p2.target <= max_transition_step + 1.0e-5f);
 
@@ -237,8 +244,8 @@ void TestFoldYawAndLevelThenPitchZero() {
   const float previous_p1 = p1.target;
   const float previous_p2 = p2.target;
   assert(gimbal.Update(0.01f) == Status::kOk);
-  assert(Near(previous_p1 - p1.target, config.posture_speed_rad_s * 0.01f));
-  assert(Near(previous_p2 - p2.target, config.posture_speed_rad_s * 0.01f));
+  assert(Near(previous_p1 - p1.target, config.transition_joint_speed_rad_s * 0.01f));
+  assert(Near(previous_p2 - p2.target, config.transition_joint_speed_rad_s * 0.01f));
   for (int i = 0; i < 1000 && gimbal.stage() != YawPitchPitchGimbal::Stage::kFolded; ++i) {
     // A persistent 0.03 rad pitch offset should not prevent completion.
     p1.state.position_rad = p1.target + 0.03f;
@@ -261,12 +268,12 @@ void TestTransitionRequiresFeedbackAndSettling() {
   // With stationary feedback, the ramp must build error beyond arrival tolerance
   // to develop enough MIT torque to overcome a load.
   assert(p1.target > config.position_tolerance_rad);
-  assert(p1.target <= config.posture_speed_rad_s * 0.49f);
+  assert(p1.target <= config.transition_joint_speed_rad_s * 0.49f);
   const float old_p1 = p1.target, old_p2 = p2.target;
   p2.state.position_rad = -0.2f; // Lose level mid-motion without blocking either ramp.
   assert(gimbal.Update(0.01f) == Status::kOk);
-  assert(Near(p1.target - old_p1, config.posture_speed_rad_s * 0.01f));
-  assert(Near(p2.target - old_p2, config.posture_speed_rad_s * 0.01f));
+  assert(Near(p1.target - old_p1, config.transition_joint_speed_rad_s * 0.01f));
+  assert(Near(p2.target - old_p2, config.transition_joint_speed_rad_s * 0.01f));
   // Stalled but valid feedback must remain enabled beyond the former 10 s timeout.
   for (int i = 0; i < 1200; ++i) assert(gimbal.Update(0.01f) == Status::kOk);
   assert(gimbal.lifecycle() == Lifecycle::kEnabled);

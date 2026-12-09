@@ -77,7 +77,9 @@ class WheelSpeedPlanner final {
     return current + (delta > 0.0f ? max_delta : -max_delta);
   }
 
+  // 每个车轮速度目标允许的最大加速度。
   float max_acceleration_mps2_ = 0.0f;
+  // 上一周期各轮速度目标，用于限制目标变化率。
   std::array<float, WheelCount> previous_{};
 };
 
@@ -207,11 +209,17 @@ class WheelPositionHold final {
   bool active() const { return active_; }
 
  private:
+  // 静止判定、目标位置步长和位置 PID 参数。
   WheelPositionHoldConfig config_{};
+  // 每个车轮独立的位置保持控制器。
   std::array<mr::comp::cntlr::pid, WheelCount> controllers_{};
+  // 进入保持状态时锁定的轮子位置。
   std::array<float, WheelCount> hold_position_rad_{};
+  // 上周期轮子位置反馈，用于检测滑动并更新保持点。
   std::array<float, WheelCount> last_position_rad_{};
+  // 车轮连续满足静止条件的累计时间。
   float still_time_s_ = 0.0f;
+  // 配置有效标记和保持控制活动标记。
   bool configured_ = false;
   bool active_ = false;
 };

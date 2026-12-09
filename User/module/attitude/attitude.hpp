@@ -171,17 +171,28 @@ class Estimator {
   static bool FiniteQuaternion(const AHRS_Quaternion_t& q) {
     return Finite({q.q0, q.q1, q.q2}) && component::math::is_finite_scalar(q.q3);
   }
+  // 姿态算法、采样时序和陀螺标定配置。
   Config config_{};
+  // 最近一次有效姿态、角速度和样本时间戳。
   Feedback feedback_{};
+  // 传统 AHRS 后端的算法状态。
   AHRS_t ahrs_{};
+  // 四元数 EKF 后端的算法状态。
   component::attitude::QuaternionEkf qekf_{};
+  // 当前用于补偿陀螺读数的零偏。
   component::attitude::GyroVector bias_{};
+  // 陀螺静止标定过程及其累计状态。
   component::attitude::GyroBiasCalibration calibration_{};
+  // 最近一次消费的传感器样本时间戳和序号。
   uint64_t last_timestamp_ = 0;
   uint32_t last_sequence_ = 0;
+  // yaw 连续角跨越 ±π 时累计的整圈数。
   int32_t yaw_turns_ = 0;
+  // 用于检测 yaw 环绕的上一帧角度。
   float last_yaw_rad_ = 0.0f;
+  // 是否已取得第一帧 yaw 基准。
   bool yaw_initialized_ = false;
+  // 样本是否已被消费，以及算法是否完成配置。
   bool consumed_ = false, configured_ = false;
 };
 }  // namespace mr::module::attitude

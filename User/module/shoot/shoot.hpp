@@ -142,6 +142,7 @@ class MotorDeviceAdapter final : public MotorDevice {
   }
 
  private:
+  // 被适配为射击机构 MotorDevice 接口的底层电机。
   Motor* motor_;
 };
 
@@ -663,20 +664,35 @@ class Shoot final {
     ResetFilter(trigger_output_, 0);
   }
 
+  // 射击机构速度、扳机、卡弹和热量相关配置。
   Config config_{};
+  // 摩擦轮及拨弹电机的设备绑定。
   Devices devices_{};
+  // 最近一次采集的摩擦轮和拨弹机构反馈。
   Feedback feedback_{};
+  // 裁判系统热量输入及有效状态。
   HeatData heat_{};
+  // 对上层公开的射击运行和控制诊断量。
   Debug debug_{};
+  // 各摩擦轮独立的速度控制器。
   std::array<MrPid, kMaxFrictionMotors> friction_pid_{};
+  // 拨弹机构的位置环与速度环控制器。
   MrPid trigger_position_pid_{}, trigger_velocity_pid_{};
+  // 摩擦轮速度反馈和输出滤波器。
   std::array<Filter, kMaxFrictionMotors> friction_input_{}, friction_output_{};
+  // 拨弹位置输入、速度输入和输出滤波器。
   Filter trigger_position_input_{}, trigger_velocity_input_{}, trigger_output_{};
+  // 最近一次记录的各摩擦轮速度反馈。
   std::array<float, kMaxFrictionMotors> friction_velocity_{};
+  // 射击模块生命周期状态。
   Lifecycle lifecycle_ = Lifecycle::kUnregistered;
+  // 当前卡弹检测/恢复阶段。
   JamState jam_state_ = JamState::kNormal;
+  // 当前时间、控制周期、上次发射时间和卡弹计时起点。
   float now_s_ = 0, dt_s_ = 0, last_shot_s_ = 0, jam_since_s_ = 0;
+  // 弹速下降检测计时、内部估算热量和上次裁判热量。
   float shot_drop_since_s_ = 0, estimated_heat_ = 0, last_referee_heat_ = -1;
+  // 上次发射输入、检测准备标记和待确认的弹速下降事件。
   bool last_fire_ = false, shot_detect_ready_ = false, shot_drop_pending_ = false;
 };
 

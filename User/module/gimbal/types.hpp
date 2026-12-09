@@ -28,6 +28,14 @@ struct AxisConfig {
   std::array<AxisLimits, AxisCount> limits{};
 };
 
+// 轴组最近一次下发/记录的运动命令。加速度用于保留轨迹信息；当前 MIT 电机接口只消费位置和速度。
+template <std::size_t AxisCount>
+struct AxisCommand {
+  std::array<float, AxisCount> position_rad{};
+  std::array<float, AxisCount> velocity_rad_s{};
+  std::array<float, AxisCount> acceleration_rad_s2{};
+};
+
 template <std::size_t AxisCount>
 struct AxisFeedback {
   std::array<float, AxisCount> angles{};

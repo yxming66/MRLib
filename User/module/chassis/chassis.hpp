@@ -412,20 +412,35 @@ class Chassis final {
     }
   }
 
+  // 底盘速度、轮径、PID 和反馈超时等参数。
   ChassisConfig config_{};
+  // 车体与各车轮之间的正逆运动学计算器。
   mr::robotics::chassis::ChassisKinematics kinematics_{};
+  // 按轮序绑定的电机设备。
   std::array<mr::motor::IMotor*, kWheelCount> motors_{};
+  // 各轮最近一次通过校验的反馈，用于诊断或短暂反馈丢失处理。
   std::array<ChassisWheelFeedback, kWheelCount> last_valid_wheel_feedback_{};
+  // 标记各轮是否已有可用的历史反馈。
   std::array<bool, kWheelCount> has_valid_wheel_feedback_{};
+  // 每个车轮独立的速度 PID 控制器。
   std::array<mr::comp::cntlr::pid, kWheelCount> wheel_velocity_pid_{};
+  // 轮速目标加速度规划器。
   WheelSpeedPlanner<kWheelCount> wheel_speed_planner_{};
+  // 零速度命令下可选的车轮位置保持策略。
   WheelPositionHold<kWheelCount> wheel_position_hold_{};
+  // 最近一次接收的车体平面速度命令。
   mr::robotics::chassis::PlanarVelocity command_{};
+  // 最近一次更新的底盘及车轮反馈。
   ChassisFeedback feedback_{};
+  // 当前周期待提交给电机的输出。
   ChassisOutput output_{};
+  // 底盘模块生命周期状态。
   ChassisState state_ = ChassisState::kUnregistered;
+  // 已注册电机数量，用于限制初始化清理的遍历范围。
   std::size_t registered_motors_ = 0U;
+  // 当前周期反馈是否已更新。
   bool feedback_updated_ = false;
+  // 当前电机输出是否仍待提交。
   bool output_pending_ = false;
 };
 
