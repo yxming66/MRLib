@@ -110,6 +110,8 @@ class ArmController {
         command.joint_follow_sample_valid = task.sample_valid;
         command.joint_follow_takeover = task.takeover;
         command.joint_follow_synchronized = task.synchronized;
+        command.joint_follow_streaming = task.streaming;
+        command.joint_follow_velocity = task.velocity;
       }
     }, task_command.task);
     return Update(feedback, command, dt_s);
@@ -274,6 +276,7 @@ class ArmController {
     active_mode_ = ControlMode::kDisabled;
     joint_follow_phase_ = JointFollowPhase::kInactive;
     synchronized_sample_ = {};
+    synchronized_streaming_ = false;
     synchronized_retry_s_ = 0.0f;
     plan_elapsed_s_ = 0.0f;
   }
@@ -489,19 +492,38 @@ class ArmController {
   ArmOutput<DoF> UpdateSynchronizedJointFollow(const JointState<DoF>& feedback,
       const ArmCommand<DoF>& command, bool sample_valid, Scalar dt_s,
       const Transform& current_pose) {
+    if (command.joint_follow_takeover && command.joint_follow_streaming && sample_valid &&
+        IsJointVectorFinite(command.joint_follow_velocity)) {
+      auto start = synchronized_sample_;
+      if (!start.valid) {
+        start.position = feedback.position;
+        start.velocity = feedback.velocity;
+      }
+      const auto next = planning::TrackMovingJointTarget(
+          model_, start, command.joint_target, command.joint_follow_velocity, dt_s);
+      if (next.valid) {
+        synchronized_streaming_ = true;
+        synchronized_retry_s_ = 0.0f;
+        active_joint_target_ = command.joint_target;
+        return SendSynchronizedSample(next, feedback, current_pose, false);
+      }
+    }
     const bool active = synchronized_sample_.valid;
+    const auto& goal = sample_valid ? command.joint_target : active_joint_target_;
     const bool changed = sample_valid && !JointVectorsEqual(active_joint_target_, command.joint_target);
     synchronized_retry_s_ = std::fmax(0.0f, synchronized_retry_s_ - dt_s);
-    if (sample_valid && command.joint_follow_takeover && (!active || changed) &&
+    if ((sample_valid || synchronized_streaming_) && command.joint_follow_takeover &&
+        (!active || changed || synchronized_streaming_) &&
         synchronized_retry_s_ == 0.0f) {
       auto start = synchronized_sample_;
       if (!active) {
         start.position = feedback.position;
         start.velocity = feedback.velocity;
       }
-      if (synchronized_planner_.TryConfigure(model_, start, command.joint_target, dt_s)) {
-        active_joint_target_ = command.joint_target;
+      if (synchronized_planner_.TryConfigure(model_, start, goal, dt_s)) {
+        active_joint_target_ = goal;
         synchronized_sample_.valid = true;
+        synchronized_streaming_ = false;
       } else {
         synchronized_retry_s_ = 0.010f;
       }
@@ -516,11 +538,21 @@ class ArmController {
       return output;
     }
 
-    synchronized_sample_ = synchronized_planner_.Advance(dt_s);
-    const auto& sample = synchronized_sample_;
+    if (synchronized_streaming_) {
+      // Keep braking under the same limits until a shared stop curve is feasible.
+      const auto next = planning::TrackMovingJointTarget(model_, synchronized_sample_, goal, {}, dt_s);
+      if (!next.valid) return MakeFailureOutput(Status::kLimitViolation, current_pose);
+      return SendSynchronizedSample(next, feedback, current_pose, false);
+    }
+    const auto sample = synchronized_planner_.Advance(dt_s);
+    return SendSynchronizedSample(sample, feedback, current_pose, sample.finished && sample_valid &&
+                                  JointVectorsEqual(active_joint_target_, command.joint_target));
+  }
+
+  ArmOutput<DoF> SendSynchronizedSample(const planning::JointPlanSample<DoF>& sample,
+      const JointState<DoF>& feedback, const Transform& current_pose, bool reached) {
+    synchronized_sample_ = sample;
     auto position = MakePositionCommand(sample.position, sample.velocity, sample.acceleration, {}, true);
-    const bool reached = sample.finished && sample_valid &&
-                         JointVectorsEqual(active_joint_target_, command.joint_target);
     auto output = CompletePositionCommand(position, current_pose, reached, 0.0f, &feedback.position);
     if (IsOk(output.status)) {
       joint_follow_phase_ = reached ? JointFollowPhase::kTracking : JointFollowPhase::kAligning;
@@ -703,6 +735,7 @@ class ArmController {
   planning::QuinticJointPlanner<DoF> synchronized_planner_;
   planning::JointPlanSample<DoF> synchronized_sample_;
   Scalar synchronized_retry_s_ = 0.0f;
+  bool synchronized_streaming_ = false;
   bool follow_synchronized_ = false;
   JointFollowPhase joint_follow_phase_ = JointFollowPhase::kInactive;
   bool initialized_;

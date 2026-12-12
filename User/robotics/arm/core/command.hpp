@@ -41,6 +41,9 @@ struct ArmCommand {
 
   bool joint_follow_synchronized = false;  // Replan held joint endpoints with a shared quintic.
 
+  bool joint_follow_streaming = false;
+  JointVector<DoF> joint_follow_velocity{};
+
   ArmCommand()
       : mode(ControlMode::kDisabled),
         joint_target(mr::component::math::matrix::zeros<DoF, 1>()),
@@ -55,7 +58,7 @@ struct DisabledTask {};
 template <int DoF> struct HoldTask { JointVector<DoF> effort_feedforward{}; };
 template <int DoF> struct JointMoveTask { JointVector<DoF> target{}; JointVector<DoF> effort_feedforward{}; };
 template <int DoF> struct CartesianMoveTask { Transform target = mr::component::math::matrix::identity<4>(); JointVector<DoF> effort_feedforward{}; bool position_only = true; bool streaming = false; };
-template <int DoF> struct JointFollowTask { JointVector<DoF> target{}; bool sample_valid = false; bool takeover = false; bool synchronized = false; };
+template <int DoF> struct JointFollowTask { JointVector<DoF> target{}; bool sample_valid = false; bool takeover = false; bool synchronized = false; bool streaming = false; JointVector<DoF> velocity{}; };
 template <int DoF> using ArmTask = std::variant<DisabledTask, HoldTask<DoF>, JointMoveTask<DoF>, CartesianMoveTask<DoF>, JointFollowTask<DoF>>;
 template <int DoF> struct ArmTaskCommand { ArmTask<DoF> task{}; };
 template <int DoF>
