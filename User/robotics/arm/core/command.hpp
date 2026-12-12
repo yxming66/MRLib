@@ -68,6 +68,8 @@ struct ArmOutput {
   Status primary_ik_status;  // Initial solve status, before an explicitly enabled fallback.
   bool near_singularity;
   JointFollowPhase joint_follow_phase = JointFollowPhase::kInactive;
+  JointVector<DoF> ik_joint_target{};  // Solved Cartesian target before joint tracking.
+  bool ik_result_valid = false;
 
   ArmOutput()
       : status(Status::kNotConfigured),

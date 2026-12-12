@@ -173,6 +173,8 @@ class ArmController {
 
     void Report(ArmOutput<DoF>& output) const {
       output.primary_ik_status = primary_status;
+      output.ik_result_valid = IsOk(result.status);
+      if (output.ik_result_valid) output.ik_joint_target = result.position;
       output.near_singularity = result.near_singularity;
       output.position_only_fallback = position_only_fallback;
     }
