@@ -1,5 +1,8 @@
 #pragma once
 
+#include <type_traits>
+#include <variant>
+
 #include "status.hpp"
 #include "types.hpp"
 
@@ -45,6 +48,14 @@ struct ArmCommand {
         streaming_cartesian(false) {}
 };
 
+// Mutually exclusive high-level arm objectives.
+struct DisabledTask {};
+template <int DoF> struct HoldTask { JointVector<DoF> effort_feedforward{}; };
+template <int DoF> struct JointMoveTask { JointVector<DoF> target{}; JointVector<DoF> effort_feedforward{}; };
+template <int DoF> struct CartesianMoveTask { Transform target = mr::component::math::matrix::identity<4>(); JointVector<DoF> effort_feedforward{}; bool position_only = true; bool streaming = false; };
+template <int DoF> struct JointFollowTask { JointVector<DoF> target{}; bool sample_valid = false; bool takeover = false; };
+template <int DoF> using ArmTask = std::variant<DisabledTask, HoldTask<DoF>, JointMoveTask<DoF>, CartesianMoveTask<DoF>, JointFollowTask<DoF>>;
+template <int DoF> struct ArmTaskCommand { ArmTask<DoF> task{}; };
 template <int DoF>
 struct ArmOutput {
   Status status;

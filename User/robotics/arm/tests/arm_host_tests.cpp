@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -35,6 +36,11 @@ using mr::robotics::arm::control::ArmController;
 using mr::robotics::arm::control::ArmControllerConfig;
 
 int failures = 0;
+
+bool CspaceObstacle(const JointVector<2>& q, void*) {
+  return q[0][0] > -0.2f && q[0][0] < 0.2f && q[1][0] > -0.55f && q[1][0] < 0.55f;
+}
+
 
 void Expect(bool condition, const char* message) {
   if (!condition) {
@@ -142,6 +148,78 @@ int main() {
   gravity[2][0] = -9.81f;
   ArmModel<2> model(joints, identity<4>(), identity<4>(), gravity);
   Expect(model.Validate(), "planar model should be valid");
+
+  // Cartesian compliance blocks: bounded force-to-motion admittance and
+  // Cartesian impedance mapped through J^T to joint effort.
+  mr::robotics::arm::control::CartesianAdmittance admittance;
+  mr::robotics::arm::control::CartesianAdmittanceConfig admittance_config;
+  for (int axis = 0; axis < 6; ++axis) {
+    admittance_config.virtual_mass[axis][0] = 1.0f;
+    admittance_config.damping[axis][0] = 0.0f;
+    admittance_config.stiffness[axis][0] = 0.0f;
+    admittance_config.max_velocity[axis][0] = 10.0f;
+    admittance_config.max_displacement[axis][0] = 10.0f;
+  }
+  Expect(admittance.Configure(admittance_config), "configure Cartesian admittance");
+  mr::robotics::arm::Twist6 wrench = mr::component::math::matrix::zeros<6, 1>();
+  wrench[0][0] = 1.0f;
+  auto compliant = admittance.Update(wrench, 0.1f);
+  Expect(compliant.status == mr::robotics::arm::Status::kOk &&
+             Near(compliant.velocity[0][0], 0.1f) &&
+             Near(compliant.displacement[0][0], 0.01f),
+         "admittance integrates external force into bounded displacement");
+  wrench[0][0] = std::numeric_limits<float>::quiet_NaN();
+  Expect(admittance.Update(wrench, 0.1f).status == mr::robotics::arm::Status::kInvalidInput,
+         "admittance rejects non-finite force");
+
+  mr::robotics::arm::control::CartesianImpedanceConfig impedance_config;
+  impedance_config.stiffness[1][0] = 10.0f;
+  auto impedance_target = mr::robotics::core::MakeTransform(
+      mr::robotics::core::RotationFromRpy(mr::component::math::matrix::zeros<3, 1>()),
+      mr::robotics::core::Vec3{});
+  impedance_target[1][3] = 0.1f;
+  const mr::robotics::arm::Twist6 zero_twist = mr::component::math::matrix::zeros<6, 1>();
+  const auto impedance = mr::robotics::arm::control::ComputeCartesianImpedance(
+      model, JointVector<2>{}, impedance_target, zero_twist, zero_twist,
+      impedance_config);
+  Expect(impedance.status == mr::robotics::arm::Status::kOk &&
+             Near(impedance.effort[0][0], 1.0f, 1.0e-3f) &&
+             Near(impedance.effort[1][0], 0.0f, 1.0e-3f),
+         "Cartesian impedance maps tool wrench to joints with Jacobian transpose");
+
+  mr::robotics::arm::planning::RrtConnectPlanner<2, 256> rrt;
+  mr::robotics::arm::planning::RrtConnectConfig<2, 256> rrt_config;
+  rrt_config.max_iterations = 3000;
+  rrt_config.max_joint_step = 0.2f;
+  rrt_config.edge_check_resolution = 0.025f;
+  rrt_config.goal_bias = 0.2f;
+  rrt_config.random_seed = 123u;
+  JointVector<2> rrt_start{}, rrt_goal{};
+  rrt_start[0][0] = -1.0f;
+  rrt_goal[0][0] = 1.0f;
+  const auto rrt_result = rrt.Plan(model, rrt_start, rrt_goal, CspaceObstacle, nullptr,
+                                   rrt_config);
+  Expect(rrt_result.status == mr::robotics::arm::Status::kOk &&
+             rrt_result.path_size >= 2 &&
+             Near(rrt_result.path[0][0][0], rrt_start[0][0]) &&
+             Near(rrt_result.path[rrt_result.path_size - 1][0][0], rrt_goal[0][0]),
+         "RRT-Connect returns start-to-goal path around a C-space obstacle");
+  bool path_collision_free = rrt_result.status == mr::robotics::arm::Status::kOk;
+  for (int i = 0; i < rrt_result.path_size; ++i) {
+    if (CspaceObstacle(rrt_result.path[i], nullptr)) path_collision_free = false;
+    if (i > 0) {
+      const float dx = rrt_result.path[i][0][0] - rrt_result.path[i - 1][0][0];
+      const float dy = rrt_result.path[i][1][0] - rrt_result.path[i - 1][1][0];
+      const int steps = std::max(1, static_cast<int>(std::ceil(std::max(std::fabs(dx), std::fabs(dy)) / 0.025f)));
+      for (int step = 1; step <= steps; ++step) {
+        const float alpha = static_cast<float>(step) / steps;
+        JointVector<2> q = rrt_result.path[i - 1] +
+                           (rrt_result.path[i] - rrt_result.path[i - 1]) * alpha;
+        if (CspaceObstacle(q, nullptr)) path_collision_free = false;
+      }
+    }
+  }
+  Expect(path_collision_free, "RRT-Connect checks every interpolated edge for collision");
 
   // Public RPY vectors use the conventional [roll, pitch, yaw] layout while
   // composing Rz(yaw) * Ry(pitch) * Rx(roll).
@@ -599,6 +677,11 @@ int main() {
              Near(hold_output.joint_command.position[1][0], 0.0f),
          "hold controller keeps feedback position");
 
+  mr::robotics::arm::ArmTaskCommand<2> task_hold;
+  task_hold.task = mr::robotics::arm::HoldTask<2>{};
+  const auto task_hold_output = controller.Update(feedback, task_hold, 0.01f);
+  Expect(task_hold_output.status == mr::robotics::arm::Status::kOk,
+         "task-based hold controller update");
   mr::robotics::arm::ArmCommand<2> move_joint_command;
   move_joint_command.mode = mr::robotics::arm::ControlMode::kMoveJoint;
   move_joint_command.joint_target =

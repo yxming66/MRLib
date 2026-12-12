@@ -14,6 +14,7 @@ enum class Status : uint8_t {
   kSingularity,             //奇异  
   kNumericalFailure,        //数值失败  
   kUnsupported,             //不支持  
+  kCollisionDetected,       //碰撞检测判定为碰撞
 };
 
 inline bool IsOk(Status status) {

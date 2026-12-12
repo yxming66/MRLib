@@ -82,6 +82,36 @@ class ArmController {
     initialized_ = true;
   }
 
+  // Task-based API keeps each objective's fields together. The legacy command
+  // path remains the single executor so planning and safety stay centralized.
+  ArmOutput<DoF> Update(const JointState<DoF>& feedback,
+                        const ArmTaskCommand<DoF>& task_command, Scalar dt_s) {
+    ArmCommand<DoF> command;
+    std::visit([&](const auto& task) {
+      using Task = std::decay_t<decltype(task)>;
+      if constexpr (std::is_same_v<Task, DisabledTask>) command.mode = ControlMode::kDisabled;
+      else if constexpr (std::is_same_v<Task, HoldTask<DoF>>) {
+        command.mode = ControlMode::kHold;
+        command.effort_feedforward = task.effort_feedforward;
+      } else if constexpr (std::is_same_v<Task, JointMoveTask<DoF>>) {
+        command.mode = ControlMode::kMoveJoint;
+        command.joint_target = task.target;
+        command.effort_feedforward = task.effort_feedforward;
+      } else if constexpr (std::is_same_v<Task, CartesianMoveTask<DoF>>) {
+        command.mode = ControlMode::kMoveCartesian;
+        command.pose_target = task.target;
+        command.position_only = task.position_only;
+        command.streaming_cartesian = task.streaming;
+        command.effort_feedforward = task.effort_feedforward;
+      } else {
+        command.mode = ControlMode::kFollowJointInput;
+        command.joint_target = task.target;
+        command.joint_follow_sample_valid = task.sample_valid;
+        command.joint_follow_takeover = task.takeover;
+      }
+    }, task_command.task);
+    return Update(feedback, command, dt_s);
+  }
   ArmOutput<DoF> Update(const JointState<DoF>& feedback, const ArmCommand<DoF>& command,
                         Scalar dt_s) {
     ArmOutput<DoF> output;

@@ -13,12 +13,13 @@ organized as:
 - `model/`: fixed-size joint and arm geometry, limits, and inertial data.
 - `kinematics/`: forward kinematics, geometric Jacobian, pose error, and one
   closed-form spherical-wrist IK solver with bounded numerical DLS as fallback.
-- `planning/`: synchronized joint trapezoid planning and Cartesian cubic-blend
-  planning.
+- `planning/`: synchronized joint trapezoid planning, Cartesian cubic-blend
+  planning, and bounded C-space RRT-Connect with caller-supplied collision checking.
 - `safety/`: explicit joint and command checks and position clamping.
 - `dynamics/`: static gravity compensation and recursive Newton-Euler inverse
   dynamics for motion feedforward.
-- `control/`: the single high-level `ArmController<DoF>` composition point.
+- `control/`: the high-level `ArmController<DoF>` and Cartesian compliance primitives
+  (admittance and impedance).
 - `tests/`: host-only regression tests with no firmware dependencies.
 
 The normal control flow is:
@@ -124,6 +125,32 @@ interchangeable physical limits. The model is borrowed and must outlive the
 controller without mutation; snapshots, IK scratch data and planners use fixed
 storage. Configure and update run in one execution context.
 
+## Collision-Aware Planning
+
+`planning::RrtConnectPlanner<DoF, MaxNodes>` searches bounded joint configuration
+space with deterministic seeded, bidirectional RRT-Connect. It checks sampled
+nodes and interpolated edges. The application supplies a collision callback that
+returns true on collision; that callback owns robot link geometry, obstacle
+geometry and any sensor-derived map. The library does not infer obstacles or
+parse a scene map. Position limits must be configured for every joint. `MaxNodes`
+is a compile-time storage bound (default 32); larger searches need explicitly
+larger storage and stack/RAM review. A successful path is geometric joint-space
+data; time parameterize it with `JointPlanner` before commanding actuators. RRT
+output is not inherently smooth or dynamically safe.
+
+## Cartesian Compliance
+
+`control::CartesianAdmittance` converts a measured external world-frame wrench
+`[Fx,Fy,Fz,Tx,Ty,Tz]` into bounded Cartesian displacement and velocity using
+diagonal virtual mass, damping and stiffness. The caller adds that displacement
+to a desired tool pose and uses IK or another Cartesian controller.
+`ComputeCartesianImpedance` combines world-frame pose and twist errors with
+diagonal stiffness/damping and feed-forward wrench, then maps the resulting
+wrench to joint effort with `J^T`. These primitives require calibrated force or
+torque feedback, compatible linear/angular units and application-level actuator,
+workspace and contact limits. They do not by themselves guarantee safe physical
+interaction.
+
 ## Host Test
 
 From the repository root:
@@ -142,3 +169,21 @@ The app directly calls `robotics/arm` and controls its motor objects. The app ow
 model dimensions, joint objects, command mappings and scheduling. No project
 hardware is instantiated by the algorithm library. The algorithm
 library does not parse URDF/DH at runtime or contain analytic solver registries.
+
+## Task-Based Arm Commands
+
+`ArmTaskCommand<DoF>` stores one objective at a time in an `ArmTask` variant:
+`DisabledTask`, `HoldTask`, `JointMoveTask`, `CartesianMoveTask`, or
+`JointFollowTask`. This keeps each target and its options together and lets the
+compiler reject combinations such as a Cartesian target with joint-follow flags.
+The controller overload converts the selected task to the existing centralized
+execution path, so safety checks, IK, planning, and output handling remain shared.
+The original `ArmCommand` overload remains available while applications migrate.
+
+Disabled takes effect immediately. Hold captures the measured joint position on
+entry. Joint and fixed Cartesian goals use the existing rest-to-rest planners;
+streaming Cartesian and joint-follow use their bounded tracking paths. A mode
+change therefore starts from the current measured state, but switching away from
+a moving trajectory can change the commanded velocity abruptly. Applications
+that require velocity-continuous handoffs should request the transition after
+stopping, or use a dedicated braking phase before switching tasks.
