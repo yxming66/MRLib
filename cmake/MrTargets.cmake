@@ -94,6 +94,12 @@ add_library(mr::component_timer ALIAS mr_component_timer)
 target_include_directories(mr_component_timer PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../User")
 target_compile_features(mr_component_timer PUBLIC cxx_std_17)
 
+# Header-only Hi12 classic-CAN J1939 input adapter.
+add_library(mr_device_hi12 INTERFACE)
+add_library(mr::device_hi12 ALIAS mr_device_hi12)
+target_include_directories(mr_device_hi12 INTERFACE "${CMAKE_CURRENT_LIST_DIR}/../User")
+target_compile_features(mr_device_hi12 INTERFACE cxx_std_17)
+
 add_library(mr_device_motor STATIC EXCLUDE_FROM_ALL
     "${CMAKE_CURRENT_LIST_DIR}/../User/device/motor/protocol/rm_protocol.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../User/device/motor/protocol/dm_protocol.cpp"

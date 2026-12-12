@@ -13,7 +13,9 @@ namespace mr::module::attitude {
 enum class Status { kOk, kInvalidConfig, kInvalidSample, kNoNewSample,
                     kStaleSample, kCalibrating, kNotConfigured };
 enum class Algorithm { kUnspecified, kMadgwick, kQuaternionEkf };
+enum class InputSource { kAny, kBmi088, kHi12, kHi12Serial };
 struct Config {
+  InputSource input_source = InputSource::kAny;
   Algorithm algorithm = Algorithm::kUnspecified;
   float sample_freq_hz = 1000.0f;
   uint32_t max_sample_age_us = 20000;
@@ -70,7 +72,11 @@ class Estimator {
   Status Step(const MrImuSample& sample, uint64_t now_us, bool stationary) {
     if (!configured_) return Status::kNotConfigured;
     feedback_.valid = false;
-    if (!sample.valid || !Finite(sample.acceleration_mps2) ||
+    if (!sample.valid ||
+        (config_.input_source == InputSource::kBmi088 && sample.source != MrImuSource_kBmi088) ||
+        (config_.input_source == InputSource::kHi12 && sample.source != MrImuSource_kHi12) ||
+        (config_.input_source == InputSource::kHi12Serial && sample.source != MrImuSource_kHi12Serial) ||
+        !Finite(sample.acceleration_mps2) ||
         !Finite(sample.angular_velocity_rad_s)) {
       calibration_.BreakWindow();
       return Status::kInvalidSample;
