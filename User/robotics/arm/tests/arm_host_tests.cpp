@@ -968,6 +968,70 @@ int main() {
              moving_feedback.velocity[0][0] > 0.15f,
          "running target updates advance without repeated stops");
 
+  // Jog with velocity feedforward, then release to an exact shared endpoint.
+  ArmController<2> streaming_follower(controller_model, controller_config);
+  mr::robotics::arm::JointState<2> streaming_feedback;
+  streaming_feedback.valid = true;
+  jog.streaming = true;
+  jog.velocity[0][0] = 0.5f;
+  jog.velocity[1][0] = -0.25f;
+  for (int step = 0; step < 500; ++step) {
+    if (step % 15 == 0) {
+      jog.target[0][0] = step * quintic_dt * jog.velocity[0][0];
+      jog.target[1][0] = step * quintic_dt * jog.velocity[1][0];
+    }
+    jog_command.task = jog;
+    const auto output = streaming_follower.Update(streaming_feedback, jog_command, quintic_dt);
+    Expect(output.status == Status::kOk && IsJointCommandWithinLimits(controller_model, output.joint_command),
+           "online jog stays within the configured limits");
+    streaming_feedback.position = output.joint_command.position;
+    streaming_feedback.velocity = output.joint_command.velocity;
+  }
+  Expect(std::fabs(jog.target[0][0] - streaming_feedback.position[0][0]) < 0.02f &&
+             streaming_feedback.velocity[0][0] > 0.35f,
+         "velocity feedforward follows a moving joint endpoint without stopping");
+  jog.streaming = false;
+  // The latest IK at release is between the last jog sample and its preview.
+  jog.target[0][0] = 0.50f;
+  jog.target[1][0] = -0.25f;
+  jog_command.task = jog;
+  bool streaming_stop_reached = false;
+  for (int step = 0; step < 1000; ++step) {
+    const auto output = streaming_follower.Update(streaming_feedback, jog_command, quintic_dt);
+    const auto& joint = output.joint_command;
+    Expect(output.status == Status::kOk && IsJointCommandWithinLimits(controller_model, joint),
+           "release obeys all joint limits");
+    for (int axis = 0; axis < 2; ++axis) {
+      Expect(std::fabs(joint.velocity[axis][0] - streaming_feedback.velocity[axis][0]) < 0.00802f,
+             "switch from online jog to shared stop preserves velocity continuity");
+    }
+    streaming_feedback.position = joint.position;
+    streaming_feedback.velocity = joint.velocity;
+    if (output.reached) {
+      streaming_stop_reached = Near(joint.position[0][0], 0.5f, 1.0e-6f) &&
+          Near(joint.position[1][0], -0.25f, 1.0e-6f) &&
+          joint.velocity[0][0] == 0.0f && joint.velocity[1][0] == 0.0f;
+      break;
+    }
+  }
+  Expect(streaming_stop_reached, "release reaches the exact endpoint stopped on both joints");
+
+  auto boundary = mr::robotics::arm::planning::JointPlanSample<2>{};
+  boundary.position[0][0] = 2.9f;
+  boundary.position[1][0] = -2.9f;
+  jog.target[0][0] = 3.14f;
+  jog.target[1][0] = -3.14f;
+  for (int step = 0; step < 1000; ++step) {
+    boundary = mr::robotics::arm::planning::TrackMovingJointTarget(
+        controller_model, boundary, jog.target, jog.velocity, quintic_dt);
+    if (!boundary.valid || !IsJointPositionSafe(controller_model, boundary.position)) break;
+  }
+  Expect(boundary.valid && IsJointPositionSafe(controller_model, boundary.position) &&
+             Near(boundary.position[0][0], 3.14f, 0.002f) &&
+             Near(boundary.position[1][0], -3.14f, 0.002f) &&
+             std::fabs(boundary.velocity[0][0]) < 0.01f && std::fabs(boundary.velocity[1][0]) < 0.01f,
+         "moving targets brake before opposite joint limits even with outward feedforward");
+
   if (failures != 0) {
     std::printf("arm host tests failed: %d\n", failures);
     return 1;
