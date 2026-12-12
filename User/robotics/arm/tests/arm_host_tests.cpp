@@ -905,6 +905,69 @@ int main() {
              JointFollowPhase::kWaitingForTakeover,
          "reentering follow mode requires a new takeover request");
 
+  // Unequal joint travels stay in phase. Retargeting starts from the running sample.
+  mr::robotics::arm::planning::QuinticJointPlanner<2> quintic;
+  mr::robotics::arm::planning::JointPlanSample<2> start;
+  mr::robotics::arm::JointVector<2> goal{};
+  goal[0][0] = 0.8f;
+  goal[1][0] = -0.2f;
+  constexpr float quintic_dt = 0.002f;
+  Expect(quintic.TryConfigure(controller_model, start, goal, quintic_dt), "shared quintic configures");
+  auto running = quintic.Advance(0.2f);
+  Expect(running.valid && !running.finished && running.velocity[0][0] > 0.0f &&
+             Near(running.position[0][0] / goal[0][0], running.position[1][0] / goal[1][0], 1.0e-5f),
+         "unequal joint travels share progress before retarget");
+  goal[0][0] = -0.4f;
+  goal[1][0] = 0.3f;
+  Expect(quintic.TryConfigure(controller_model, running, goal, quintic_dt),
+         "moving axes can replan through a reversal");
+  auto next = quintic.Advance(0.0f);
+  for (int axis = 0; axis < 2; ++axis) {
+    Expect(Near(next.position[axis][0], running.position[axis][0], 1.0e-6f) &&
+               Near(next.velocity[axis][0], running.velocity[axis][0], 1.0e-5f) &&
+               Near(next.acceleration[axis][0], running.acceleration[axis][0], 1.0e-5f),
+           "reversal preserves position, velocity and acceleration at the splice");
+  }
+  for (int step = 0; step < 2500 && !next.finished; ++step) {
+    next = quintic.Advance(quintic_dt);
+    Expect(IsJointPositionSafe(controller_model, next.position) &&
+               mr::robotics::arm::safety::IsJointVelocitySafe(controller_model, next.velocity) &&
+               mr::robotics::arm::safety::IsJointAccelerationSafe(controller_model, next.acceleration),
+           "synchronized quintic respects all limits");
+  }
+  Expect(next.finished && Near(next.position[0][0], goal[0][0], 1.0e-6f) &&
+             Near(next.position[1][0], goal[1][0], 1.0e-6f) &&
+             next.velocity[0][0] == 0.0f && next.velocity[1][0] == 0.0f,
+         "both axes end stopped at the new target on the same tick");
+
+  ArmController<2> synchronized_follower(controller_model, controller_config);
+  mr::robotics::arm::JointState<2> moving_feedback;
+  moving_feedback.valid = true;
+  moving_feedback.velocity[0][0] = 0.08f;
+  mr::robotics::arm::ArmTaskCommand<2> jog_command;
+  mr::robotics::arm::JointFollowTask<2> jog;
+  jog.sample_valid = jog.takeover = jog.synchronized = true;
+  for (int step = 0; step < 600; ++step) {
+    if (step % 15 == 0) {
+      jog.target[0][0] = 0.01f + step * quintic_dt * 0.3f;
+      jog.target[1][0] = -0.5f * jog.target[0][0];
+    }
+    jog_command.task = jog;
+    const auto output = synchronized_follower.Update(moving_feedback, jog_command, quintic_dt);
+    Expect(output.status == Status::kOk && IsJointCommandWithinLimits(controller_model, output.joint_command),
+           "synchronized jog produces valid commands across repeated replans");
+    if (step == 0) {
+      Expect(output.joint_follow_phase != JointFollowPhase::kWaitingForStop &&
+                 output.joint_command.velocity[0][0] > 0.05f,
+             "synchronized entry splices into valid measured motion");
+    }
+    moving_feedback.position = output.joint_command.position;
+    moving_feedback.velocity = output.joint_command.velocity;
+  }
+  Expect(jog.target[0][0] - moving_feedback.position[0][0] < 0.10f &&
+             moving_feedback.velocity[0][0] > 0.15f,
+         "running target updates advance without repeated stops");
+
   if (failures != 0) {
     std::printf("arm host tests failed: %d\n", failures);
     return 1;
