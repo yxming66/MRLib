@@ -36,6 +36,7 @@ struct ArmCommand {
   // A streaming Cartesian target is updated every control cycle. It uses a
   // bounded IK target with per-joint velocity/acceleration-limited tracking.
   bool streaming_cartesian;
+  bool preserve_cartesian_line = false;
   bool joint_follow_sample_valid = false;  // App supplies a fresh, mapped sample in joint_target.
   bool joint_follow_takeover = false;      // App requests takeover once the master is stationary.
 
@@ -57,7 +58,7 @@ struct ArmCommand {
 struct DisabledTask {};
 template <int DoF> struct HoldTask { JointVector<DoF> effort_feedforward{}; };
 template <int DoF> struct JointMoveTask { JointVector<DoF> target{}; JointVector<DoF> effort_feedforward{}; };
-template <int DoF> struct CartesianMoveTask { Transform target = mr::component::math::matrix::identity<4>(); JointVector<DoF> effort_feedforward{}; bool position_only = true; bool streaming = false; };
+template <int DoF> struct CartesianMoveTask { Transform target = mr::component::math::matrix::identity<4>(); JointVector<DoF> effort_feedforward{}; bool position_only = true; bool streaming = false; bool preserve_line = false; };
 template <int DoF> struct JointFollowTask { JointVector<DoF> target{}; bool sample_valid = false; bool takeover = false; bool synchronized = false; bool streaming = false; JointVector<DoF> velocity{}; };
 template <int DoF> using ArmTask = std::variant<DisabledTask, HoldTask<DoF>, JointMoveTask<DoF>, CartesianMoveTask<DoF>, JointFollowTask<DoF>>;
 template <int DoF> struct ArmTaskCommand { ArmTask<DoF> task{}; };

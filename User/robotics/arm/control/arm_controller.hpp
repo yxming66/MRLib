@@ -3,6 +3,7 @@
 // The only high-level runtime controller in the standalone arm library.
 // It owns fixed-size planner state, but never knows about motors or buses.
 
+#include <algorithm>
 #include <limits>
 
 #include "../core/command.hpp"
@@ -103,6 +104,7 @@ class ArmController {
         command.pose_target = task.target;
         command.position_only = task.position_only;
         command.streaming_cartesian = task.streaming;
+        command.preserve_cartesian_line = task.preserve_line;
         command.effort_feedforward = task.effort_feedforward;
       } else {
         command.mode = ControlMode::kFollowJointInput;
@@ -152,6 +154,10 @@ class ArmController {
       case ControlMode::kMoveJoint:
         return UpdateJoint(feedback, command, effective_dt_s, output.current_pose);
       case ControlMode::kMoveCartesian:
+        if (command.preserve_cartesian_line) {
+          return UpdateCartesianLine(feedback, command, effective_dt_s, output.current_pose);
+        }
+        cartesian_line_active_ = false;
         if (command.streaming_cartesian) {
           return UpdateStreamingCartesian(command, effective_dt_s, output.current_pose);
         }
@@ -273,6 +279,7 @@ class ArmController {
   void InvalidatePlans() {
     joint_plan_active_ = false;
     cartesian_plan_active_ = false;
+    cartesian_line_active_ = false;
     active_mode_ = ControlMode::kDisabled;
     joint_follow_phase_ = JointFollowPhase::kInactive;
     synchronized_sample_ = {};
@@ -411,6 +418,118 @@ class ArmController {
     ik.Report(output);
     return output;
   }
+
+  // Parameterize an XYZ segment before IK. Never filter the solved axes separately.
+  ArmOutput<DoF> UpdateCartesianLine(const JointState<DoF>& feedback,
+      const ArmCommand<DoF>& command, Scalar dt_s, const Transform& current_pose) {
+    using namespace mr::robotics::core;
+    if (!command.position_only || !IsTransformValid(command.pose_target))
+      return MakeFailureOutput(Status::kInvalidInput, current_pose);
+    if (!cartesian_line_active_ || active_mode_ != ControlMode::kMoveCartesian) {
+      InvalidatePlans();
+      active_mode_ = ControlMode::kMoveCartesian;
+      cartesian_line_active_ = true;
+      cartesian_line_position_ = TranslationOf(current_pose);
+      cartesian_line_speed_ = 0.0f;
+      last_safe_position_ = feedback.position;
+      last_safe_velocity_ = {};
+    }
+
+    const Vec3 remaining = TranslationOf(command.pose_target) - cartesian_line_position_;
+    const Scalar distance = remaining.norm();
+    Scalar path_acceleration = config_.max_linear_acceleration_m_s2;
+    if (cartesian_line_speed_ > 0.0f) {
+      for (int i = 0; i < DoF; ++i) {
+        const Scalar speed = std::fabs(last_safe_velocity_[i][0]);
+        if (speed > 1.0e-6f) {
+          // Convert each joint acceleration budget to available path acceleration.
+          const Scalar axis_budget = 0.6f * model_.Joint(i).limits.max_acceleration;
+          path_acceleration = std::fmin(path_acceleration, axis_budget * cartesian_line_speed_ / speed);
+        }
+      }
+    }
+    const Scalar dv = path_acceleration * dt_s;
+    const Scalar brake = std::sqrt(2.0f * path_acceleration * distance + dv * dv) - dv;
+    const Scalar speed = std::fmin(config_.max_linear_velocity_m_s,
+                                  std::fmin(cartesian_line_speed_ + dv, brake));
+    const Scalar step = std::fmin(distance, speed * dt_s);
+    if (distance <= 1.0e-6f) {
+      cartesian_line_speed_ = 0.0f;
+      return CompletePositionCommand(MakePositionCommand(last_safe_position_, {}, {},
+          command.effort_feedforward, true), current_pose, true);
+    }
+
+    auto options = kinematics::MakePositionOnlyInverseKinematicsOptions(config_.inverse_kinematics);
+    // Normal pose tolerance is larger than a 2 ms jog step.
+    options.position_tolerance = std::fmin(options.position_tolerance, 1.1e-6f);
+    options.max_iterations = std::min(options.max_iterations, 12);
+    const auto solve_step = [&](Scalar fraction, const JointVector<DoF>& seed) {
+      kinematics::InverseKinematicsRequest<DoF> request;
+      request.target_pose = TransformFromTranslation(cartesian_line_position_ + remaining * fraction);
+      request.initial_position = seed;
+      CartesianIk ik{options, kinematics::SolveInverseKinematics(model_, request, options)};
+      ik.primary_status = ik.result.status;
+      return ik;
+    };
+
+    Scalar fraction = step / distance;
+    auto ik = solve_step(fraction, last_safe_position_);
+    if (!IsOk(ik.result.status)) {
+      fraction *= 0.25f;
+      ik = solve_step(fraction, last_safe_position_);
+      if (!IsOk(ik.result.status)) return HoldCartesianLine(ik, current_pose, ik.result.status);
+    }
+    const auto probe = ik.result.position - last_safe_position_;
+    Scalar lower = 0.0f, upper = 1.0f;
+    for (int i = 0; i < DoF; ++i) {
+      const auto& limit = model_.Joint(i).limits;
+      const Scalar previous = last_safe_velocity_[i][0];
+      const Scalar max_dv = 0.9f * limit.max_acceleration * dt_s;
+      const Scalar increment = probe[i][0] / dt_s;
+      const Scalar low = std::fmax(-limit.max_velocity, previous - max_dv);
+      const Scalar high = std::fmin(limit.max_velocity, previous + max_dv);
+      if (increment == 0.0f) {
+        if (low > 0.0f || high < 0.0f) upper = -1.0f;
+        continue;
+      }
+      lower = std::fmax(lower, std::fmin(low / increment, high / increment));
+      upper = std::fmin(upper, std::fmax(low / increment, high / increment));
+    }
+    if (upper < lower) return HoldCartesianLine(ik, current_pose, Status::kLimitViolation);
+    if (upper < 1.0f) {
+      fraction *= upper;
+      ik = solve_step(fraction, last_safe_position_ + probe * upper);
+      if (!IsOk(ik.result.status)) return HoldCartesianLine(ik, current_pose, ik.result.status);
+    }
+
+    const auto velocity = (ik.result.position - last_safe_position_) * (1.0f / dt_s);
+    const auto acceleration = (velocity - last_safe_velocity_) * (1.0f / dt_s);
+    auto joint = MakePositionCommand(ik.result.position, velocity, acceleration,
+                                     command.effort_feedforward, true);
+    if (!safety::IsJointCommandWithinLimits(model_, joint))
+      return HoldCartesianLine(ik, current_pose, Status::kLimitViolation);
+
+    auto output = CompletePositionCommand(joint, current_pose, false);
+    if (IsOk(output.status)) {
+      cartesian_line_position_ = cartesian_line_position_ + remaining * fraction;
+      cartesian_line_speed_ = distance * fraction / dt_s;
+    }
+    ik.Report(output);
+    return output;
+  }
+
+  ArmOutput<DoF> HoldCartesianLine(const CartesianIk& ik, const Transform& current_pose, Status status) {
+    // An incompatible step cannot be fixed by moving individual joints off the line.
+    auto output = MakeFailureOutput(status, current_pose);
+    if (output.joint_command.valid) {
+      active_mode_ = ControlMode::kMoveCartesian;
+      cartesian_line_active_ = true;
+      cartesian_line_speed_ = 0.0f;
+    }
+    ik.Report(output);
+    return output;
+  }
+
 
   ArmOutput<DoF> UpdateStreamingCartesian(const ArmCommand<DoF>& command, Scalar dt_s,
                                           const Transform& current_pose) {
@@ -742,6 +861,9 @@ class ArmController {
   bool configured_;
   bool joint_plan_active_ = false;
   bool cartesian_plan_active_ = false;
+  bool cartesian_line_active_ = false;
+  Vec3 cartesian_line_position_{};
+  Scalar cartesian_line_speed_ = 0.0f;
 };
 
 }  // namespace mr::robotics::arm::control

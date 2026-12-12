@@ -1032,6 +1032,38 @@ int main() {
              std::fabs(boundary.velocity[0][0]) < 0.01f && std::fabs(boundary.velocity[1][0]) < 0.01f,
          "moving targets brake before opposite joint limits even with outward feedforward");
 
+  // The path in XYZ stays on the line, including during joint acceleration limiting.
+  auto line_config = controller_config;
+  line_config.max_linear_velocity_m_s = 0.3f;
+  line_config.max_linear_acceleration_m_s2 = 10.0f;
+  ArmController<2> line_controller(controller_model, line_config);
+  mr::robotics::arm::JointState<2> line_feedback;
+  line_feedback.valid = true;
+  line_feedback.position[0][0] = 0.3f;
+  line_feedback.position[1][0] = 0.8f;
+  const auto line_start = mr::robotics::core::TranslationOf(
+      ForwardKinematics(controller_model, line_feedback.position));
+  streaming_command.preserve_cartesian_line = true;
+  streaming_command.pose_target = mr::robotics::core::TransformFromTranslation(line_start);
+  streaming_command.pose_target[0][3] -= 0.18f;
+  streaming_command.pose_target[1][3] += 0.10f;
+  bool line_reached = false;
+  for (int step = 0; step < 2000; ++step) {
+    const auto output = line_controller.Update(line_feedback, streaming_command, 0.002f);
+    const auto& joint = output.joint_command;
+    Expect(output.status == Status::kOk && IsJointCommandWithinLimits(controller_model, joint),
+           "reachable Cartesian line advances without hitting a joint-limit hold");
+    if (!joint.valid) break;
+    const auto point = mr::robotics::core::TranslationOf(ForwardKinematics(controller_model, joint.position));
+    const auto delta = point - line_start;
+    Expect(std::fabs(0.10f * delta[0][0] + 0.18f * delta[1][0]) < 2.0e-6f,
+           "commanded end-effector position stays on the Cartesian line");
+    line_feedback.position = joint.position;
+    line_feedback.velocity = joint.velocity;
+    if (output.reached) { line_reached = true; break; }
+  }
+  Expect(line_reached, "Cartesian line reaches the target");
+
   if (failures != 0) {
     std::printf("arm host tests failed: %d\n", failures);
     return 1;
