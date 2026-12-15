@@ -66,6 +66,8 @@ inline bool ComputeKinematicFrames(const ArmModel<DoF>& model, const JointVector
     const JointModel& joint = model.Joint(index);
     const Transform joint_frame = current * joint.parent_to_joint;
     const Vec3 axis_local = internal::NormalizeAxis(joint.axis_in_joint_frame);
+
+
     if (axis_local.norm() <= mr::component::math::kDefaultEpsilon) {
       return false;
     }

@@ -28,20 +28,17 @@ enum class JointFollowPhase : uint8_t {
 template <int DoF>
 struct ArmCommand {
   ControlMode mode;
-  // Desired joint coordinates: rad for revolute joints, m for prismatic joints.
-  JointVector<DoF> joint_target;
+  JointVector<DoF> joint_target;  // Desired joint coordinates: rad for revolute joints, m for prismatic joints. 
   Transform pose_target;  // T_world_tool: tool pose expressed in the model world frame.
   JointVector<DoF> effort_feedforward;  // Ignored in kFollowJointInput.
+  //mode-kMoveCartesian
   bool position_only;
-  // A streaming Cartesian target is updated every control cycle. It uses a
-  // bounded IK target with per-joint velocity/acceleration-limited tracking.
-  bool streaming_cartesian;
+  bool streaming_cartesian;  
   bool preserve_cartesian_line = false;
-  bool joint_follow_sample_valid = false;  // App supplies a fresh, mapped sample in joint_target.
-  bool joint_follow_takeover = false;      // App requests takeover once the master is stationary.
-
-  bool joint_follow_synchronized = false;  // Replan held joint endpoints with a shared quintic.
-
+  //mode-kFollowJointInput
+  bool joint_follow_sample_valid = false;  
+  bool joint_follow_takeover = false;      
+  bool joint_follow_synchronized = false;  
   bool joint_follow_streaming = false;
   JointVector<DoF> joint_follow_velocity{};
 

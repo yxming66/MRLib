@@ -26,6 +26,9 @@ struct AxisConfig {
   std::array<motor::IMotor*, AxisCount> axes{};
   std::array<AxisGains, AxisCount> gains{};
   std::array<AxisLimits, AxisCount> limits{};
+  // If enabled, an axis registration, feedback, enable, or output failure
+  // isolates that axis while the remaining axes continue operating.
+  bool continue_on_axis_failure = false;
 };
 
 // 轴组最近一次下发/记录的运动命令。加速度用于保留轨迹信息；当前 MIT 电机接口只消费位置和速度。

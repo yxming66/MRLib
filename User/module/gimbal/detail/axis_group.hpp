@@ -29,25 +29,34 @@ class AxisGroup final {
         if (config.axes[i] == config.axes[j]) return Status::kInvalidConfiguration;
     }
     config_ = config;
-    for (auto* axis : config_.axes) {
-      const int8_t result = axis->Register();
-      // Include the failing axis in cleanup; Register() may have partially
-      // installed its bus endpoint before returning an error.
-      ++registered_count_;
-      if (result != DEVICE_OK) return Fault(Status::kDeviceError, result);
+    bool any_registered = false;
+    for (std::size_t i = 0; i < AxisCount; ++i) {
+      const int8_t result = config_.axes[i]->Register();
+      if (result == DEVICE_OK) {
+        registered_[i] = true;
+        ++registered_count_;
+        any_registered = true;
+      } else if (!config_.continue_on_axis_failure) {
+        registered_[i] = true;  // Register may have partially claimed the failed device.
+        ++registered_count_;
+        return Fault(Status::kDeviceError, result);
+      }
     }
-    registration_complete_ = true;
+    registration_complete_ = registered_count_ == AxisCount;
+    if (!any_registered && !config_.continue_on_axis_failure) return Fault(Status::kDeviceError, DEVICE_ERR);
     lifecycle_ = Lifecycle::kReady;
     return Status::kOk;
   }
 
   Status Enable() {
-    if (lifecycle_ != Lifecycle::kReady) return Status::kInvalidState;
+    if (lifecycle_ != Lifecycle::kReady && lifecycle_ != Lifecycle::kEnabled)
+      return Status::kInvalidState;
     const Status result = ReadFeedback();
-    if (result != Status::kOk) return result;
-    for (auto* axis : config_.axes) {
-      const int8_t next = axis->Enable();
-      if (next != DEVICE_OK) return Fault(Status::kDeviceError, next);
+    if (result != Status::kOk && !config_.continue_on_axis_failure) return result;
+    for (std::size_t i = 0; i < AxisCount; ++i) {
+      if (!registered_[i] || !axis_feedback_valid_[i]) continue;
+      if (config_.axes[i]->Enable() == DEVICE_OK) enabled_[i] = true;
+      else HandleAxisFailure(i);
     }
     command_ = {};
     command_.position_rad = ClampAngles(feedback_.angles);
@@ -61,10 +70,10 @@ class AxisGroup final {
     feedback_.valid = false;
     command_ = {};
     last_relax_error_ = Relax();
-    if (last_relax_error_ != DEVICE_OK)
+    if (last_relax_error_ != DEVICE_OK && !config_.continue_on_axis_failure)
       return Fault(Status::kDeviceError, last_relax_error_);
-    // Failed partial registration cannot be promoted to a usable mechanism.
-    if (!registration_complete_) return Status::kInvalidState;
+    if (!registration_complete_ && !config_.continue_on_axis_failure)
+      return Status::kInvalidState;
     lifecycle_ = Lifecycle::kReady;
     return Status::kOk;
   }
@@ -87,18 +96,37 @@ class AxisGroup final {
     return ReadFeedback(true);
   }
 
-  // Stage every axis target before committing any axis. A bus failure can
-  // still leave a partial multi-axis transmission; Fault() then clears and
-  // relaxes all registered axes.
   Status WriteOutput(const Angles& target, const Angles& velocity = {},
                      const Angles& acceleration = {}) {
-    if (lifecycle_ != Lifecycle::kEnabled || !feedback_.valid) return Status::kInvalidState;
+    if (lifecycle_ != Lifecycle::kEnabled) return Status::kInvalidState;
     if (!AreFinite(target) || !AreFinite(velocity) || !AreFinite(acceleration))
       return Fault(Status::kInvalidArgument, DEVICE_ERR);
-    // Software limits constrain commands; crossing a limit does not relax motors.
     const auto bounded = ClampAngles(target);
     Angles applied_velocity = velocity;
+    if (!config_.continue_on_axis_failure) {
+      for (std::size_t i = 0; i < AxisCount; ++i) {
+        const auto& gains = config_.gains[i];
+        float& target_velocity = applied_velocity[i];
+        if ((bounded[i] <= config_.limits[i].min_rad && target_velocity < 0.0f) ||
+            (bounded[i] >= config_.limits[i].max_rad && target_velocity > 0.0f))
+          target_velocity = 0.0f;
+        const int8_t result = config_.axes[i]->SetMIT(
+            bounded[i], target_velocity, gains.kp, gains.kd, 0.0f);
+        if (result != DEVICE_OK) return Fault(Status::kDeviceError, result);
+      }
+      for (auto* axis : config_.axes) {
+        const int8_t result = axis->CommitCommand();
+        if (result != DEVICE_OK) return Fault(Status::kDeviceError, result);
+      }
+      command_.position_rad = bounded;
+      command_.velocity_rad_s = applied_velocity;
+      command_.acceleration_rad_s2 = acceleration;
+      feedback_.valid = false;
+      return Status::kOk;
+    }
+    bool any_output = false;
     for (std::size_t i = 0; i < AxisCount; ++i) {
+      if (!registered_[i] || !enabled_[i] || !axis_feedback_valid_[i]) continue;
       const auto& gains = config_.gains[i];
       float& target_velocity = applied_velocity[i];
       if ((bounded[i] <= config_.limits[i].min_rad && target_velocity < 0.0f) ||
@@ -106,16 +134,23 @@ class AxisGroup final {
         target_velocity = 0.0f;
       const int8_t result = config_.axes[i]->SetMIT(
           bounded[i], target_velocity, gains.kp, gains.kd, 0.0f);
-      if (result != DEVICE_OK) return Fault(Status::kDeviceError, result);
-    }
-    for (auto* axis : config_.axes) {
-      const int8_t result = axis->CommitCommand();
-      if (result != DEVICE_OK) return Fault(Status::kDeviceError, result);
+      if (result != DEVICE_OK) {
+        if (!config_.continue_on_axis_failure) return Fault(Status::kDeviceError, result);
+        HandleAxisFailure(i);
+        continue;
+      }
+      const int8_t commit_result = config_.axes[i]->CommitCommand();
+      if (commit_result != DEVICE_OK) {
+        if (!config_.continue_on_axis_failure) return Fault(Status::kDeviceError, commit_result);
+        HandleAxisFailure(i);
+        continue;
+      }
+      any_output = true;
     }
     command_.position_rad = bounded;
     command_.velocity_rad_s = applied_velocity;
     command_.acceleration_rad_s2 = acceleration;
-    feedback_.valid = false;
+    feedback_.valid = any_output || config_.continue_on_axis_failure;
     return Status::kOk;
   }
 
@@ -128,39 +163,77 @@ class AxisGroup final {
  private:
   static bool Finite(float value) { return component::math::is_finite_scalar(value); }
 
+  void HandleAxisFailure(std::size_t index) {
+    axis_feedback_valid_[index] = false;
+    enabled_[index] = false;
+    config_.axes[index]->ClearPendingCommand();
+    if (config_.continue_on_axis_failure) {
+      // Keep an isolated DM motor's response stream alive without applying torque.
+      if (config_.axes[index]->SetMIT(0.0f, 0.0f, 0.0f, 0.0f, 0.0f) == DEVICE_OK)
+        (void)config_.axes[index]->CommitCommand();
+    } else {
+      (void)config_.axes[index]->Relax();
+    }
+  }
+
   Status ReadFeedback(bool require_enabled = false) {
     feedback_ = {};
+    bool any_valid = false;
     for (std::size_t i = 0; i < AxisCount; ++i) {
+      if (!registered_[i]) continue;
       const int8_t result = config_.axes[i]->Update();
       const auto state = config_.axes[i]->GetState();
       feedback_.axes[i] = state;
-      if (result != DEVICE_OK || !state.online || !state.feedback_valid ||
-          !state.position_valid || state.protocol_fault ||
-          (require_enabled && state.protocol_state != mr::motor::MotorProtocolState::Enabled) ||
-          !Finite(state.position_rad) || !Finite(state.velocity_rad_s) ||
-          !Finite(state.torque_nm))
-        return Fault(Status::kInvalidFeedback, result == DEVICE_OK ? DEVICE_ERR : result);
+      const bool valid_feedback = result == DEVICE_OK && state.online && state.feedback_valid &&
+          state.position_valid && !state.protocol_fault && Finite(state.position_rad) &&
+          Finite(state.velocity_rad_s) && Finite(state.torque_nm);
+      bool valid = valid_feedback;
+      bool awaiting_enable_ack = false;
+      if (valid && require_enabled &&
+          state.protocol_state != mr::motor::MotorProtocolState::Enabled) {
+        if (config_.axes[i]->Enable() == DEVICE_OK) {
+          enabled_[i] = true;
+          awaiting_enable_ack = true;
+        } else {
+          HandleAxisFailure(i);
+        }
+        valid = false;  // Wait for the enable acknowledgement before using this axis.
+      }
+      axis_feedback_valid_[i] = valid;
+      if (!valid) {
+        if (!config_.continue_on_axis_failure)
+          return Fault(Status::kInvalidFeedback, result == DEVICE_OK ? DEVICE_ERR : result);
+        if (!awaiting_enable_ack) HandleAxisFailure(i);
+        continue;
+      }
+      if (!enabled_[i] && lifecycle_ == Lifecycle::kEnabled) {
+        if (config_.axes[i]->Enable() == DEVICE_OK) enabled_[i] = true;
+        else { HandleAxisFailure(i); continue; }
+      }
       feedback_.angles[i] = state.position_rad;
+      any_valid = true;
     }
-    feedback_.valid = true;
-    return Status::kOk;
+    feedback_.valid = any_valid || config_.continue_on_axis_failure;
+    return config_.continue_on_axis_failure || any_valid
+        ? Status::kOk : Fault(Status::kInvalidFeedback, DEVICE_ERR);
   }
 
   void ClearPending() {
-    for (std::size_t i = 0; i < registered_count_; ++i)
-      config_.axes[i]->ClearPendingCommand();
+    for (std::size_t i = 0; i < AxisCount; ++i)
+      if (registered_[i]) config_.axes[i]->ClearPendingCommand();
   }
 
   int8_t Relax() {
     int8_t result = DEVICE_OK;
-    for (std::size_t i = 0; i < registered_count_; ++i) {
+    for (std::size_t i = 0; i < AxisCount; ++i) {
+      if (!registered_[i]) continue;
       const int8_t next = config_.axes[i]->Relax();
+      enabled_[i] = false;
       if (result == DEVICE_OK) result = next;
     }
     return result;
   }
 
-  // Keep the original failure status while attempting best-effort cleanup.
   Status Fault(Status status, int8_t error) {
     lifecycle_ = Lifecycle::kFault;
     last_device_error_ = error;
@@ -170,21 +243,23 @@ class AxisGroup final {
     return status;
   }
 
-  // 注册时保存的轴、电机增益和软件角度限位。
+  // 轴增益、限位、电机实例和逐轴故障隔离策略。
   AxisConfig<AxisCount> config_{};
-  // 最近一次采样到的各轴状态与角度。
+  // 最近一次采集到的电机状态和各轴角度。
   AxisFeedback<AxisCount> feedback_{};
-  // 最近一次记录的三类命令分量；仅位置和速度进入当前 MIT 输出。
+  // 最近一次写出的目标位置、速度与加速度。
   Command command_{};
-  // 轴组注册、使能、故障等生命周期状态。
+  // 当前轴组的注册、使能或故障生命周期状态。
   Lifecycle lifecycle_ = Lifecycle::kUninitialized;
-  // 已成功调用 Register 的轴数，故障清理时据此遍历。
+  // 每根轴分别记录注册、使能和反馈是否有效。
+  std::array<bool, AxisCount> registered_{};
+  std::array<bool, AxisCount> enabled_{};
+  std::array<bool, AxisCount> axis_feedback_valid_{};
+  // 已注册轴数量及全部轴是否都完成注册。
   std::size_t registered_count_ = 0;
-  // 所有轴是否完成注册；部分注册失败后禁止重新启用。
   bool registration_complete_ = false;
-  // 最近一次设备操作的错误码。
+  // 最近一次设备调用和释放输出时返回的错误码。
   int8_t last_device_error_ = DEVICE_OK;
-  // 最近一次尝试释放全部已注册电机时的错误码。
   int8_t last_relax_error_ = DEVICE_OK;
 };
 

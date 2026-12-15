@@ -48,8 +48,8 @@ struct ChassisConfig {
   float wheel_acceleration_limit_mps2 = 0.0f;
   WheelPositionHoldConfig wheel_position_hold{};
   uint32_t feedback_timeout_ms = 20U;
-  // Keep control running through a missing wheel sample using its last valid speed.
-  // Wheels without any valid sample are treated as stationary until one arrives.
+  // Continue when one wheel cannot register, enable, report feedback, or accept
+  // output. That wheel is commanded to zero where possible; healthy wheels keep running.
   bool continue_on_wheel_feedback_loss = false;
 };
 
@@ -106,6 +106,9 @@ class Chassis final {
 
     config_ = config;
     motors_ = motors;
+    registered_motors_ = 0U;
+    motor_registered_ = {};
+    motor_enabled_ = {};
     for (auto& controller : wheel_velocity_pid_) {
       if (!controller.Configure(config_.wheel_velocity_pid)) {
         return ChassisStatus::kInvalidConfiguration;
@@ -116,29 +119,38 @@ class Chassis final {
       return ChassisStatus::kInvalidConfiguration;
     }
 
+    bool any_registered = false;
     for (std::size_t index = 0; index < kWheelCount; ++index) {
-      if (motors_[index]->Register() != 0) {
+      const int8_t result = motors_[index]->Register();
+      if (result == 0) {
+        motor_registered_[index] = true;
+        any_registered = true;
+        ++registered_motors_;
+      } else if (!config_.continue_on_wheel_feedback_loss) {
         registered_motors_ = index;
         EnterFault();
         return ChassisStatus::kDeviceError;
       }
-      registered_motors_ = index + 1U;
     }
-
+    if (!any_registered) return ChassisStatus::kDeviceError;
     state_ = ChassisState::kRegistered;
     return ChassisStatus::kOk;
   }
 
   ChassisStatus Enable() {
-    if (state_ != ChassisState::kRegistered) {
-      return ChassisStatus::kInvalidState;
-    }
-    for (mr::motor::IMotor* motor : motors_) {
-      if (motor->Enable() != 0) {
+    if (state_ != ChassisState::kRegistered) return ChassisStatus::kInvalidState;
+    bool any_enabled = false;
+    for (std::size_t index = 0; index < kWheelCount; ++index) {
+      if (!motor_registered_[index]) continue;
+      if (motors_[index]->Enable() == 0) {
+        motor_enabled_[index] = true;
+        any_enabled = true;
+      } else if (!config_.continue_on_wheel_feedback_loss) {
         EnterFault();
         return ChassisStatus::kDeviceError;
       }
     }
+    if (!any_enabled) return ChassisStatus::kDeviceError;
     state_ = ChassisState::kEnabled;
     return ChassisStatus::kOk;
   }
@@ -183,6 +195,7 @@ class Chassis final {
           feedback = has_valid_wheel_feedback_[index]
               ? last_valid_wheel_feedback_[index] : ChassisWheelFeedback{};
           feedback.online = false;
+          feedback.update_result = result == 0 ? DEVICE_ERR : result;
           if (!has_valid_wheel_feedback_[index]) feedback.timestamp_ms = now_ms;
           wheel_speeds[index] = feedback.linear_velocity_mps;
           continue;
@@ -270,24 +283,41 @@ class Chassis final {
     std::array<float, kWheelCount> wheel_torques{};
     const bool position_hold = wheel_position_hold_.Update(
         feedback_.wheels, IsZeroCommand(command_), dt_s, wheel_torques);
+    bool any_wheel_commanded = false;
     for (std::size_t index = 0; index < kWheelCount; ++index) {
-      float torque = wheel_torques[index];
-      bool valid = position_hold;
-      if (!position_hold) {
-        const auto result = wheel_velocity_pid_[index].Step(
-            wheel_speed_refs[index],
-            feedback_.wheels[index].linear_velocity_mps, dt_s);
-        torque = result.output;
-        valid = result.valid;
+      if (!motor_registered_[index] || !motor_enabled_[index]) continue;
+      float torque = 0.0f;
+      bool valid = true;
+      if (feedback_.wheels[index].online) {
+        valid = position_hold;
+        if (position_hold) {
+          torque = wheel_torques[index];
+        } else {
+          const auto result = wheel_velocity_pid_[index].Step(
+              wheel_speed_refs[index], feedback_.wheels[index].linear_velocity_mps, dt_s);
+          torque = result.output;
+          valid = result.valid;
+        }
+      } else {
+        wheel_velocity_pid_[index].Reset();
       }
       if (!valid || motors_[index]->SetTorque(torque) != 0) {
-        output_ = {};
-        EnterFault();
-        return ChassisStatus::kDeviceError;
+        if (!config_.continue_on_wheel_feedback_loss) {
+          output_ = {};
+          EnterFault();
+          return ChassisStatus::kDeviceError;
+        }
+        motors_[index]->ClearPendingCommand();
+        (void)motors_[index]->Relax();
+        motor_enabled_[index] = false;
+        feedback_.wheels[index].online = false;
+        output_.wheel_output_torque_nm[index] = 0.0f;
+        continue;
       }
+      any_wheel_commanded = true;
       output_.wheel_output_torque_nm[index] = torque;
     }
-
+    if (!any_wheel_commanded) { output_ = {}; return ChassisStatus::kDeviceError; }
     output_.valid = true;
     output_pending_ = true;
     feedback_updated_ = false;
@@ -299,14 +329,23 @@ class Chassis final {
         !output_.valid) {
       return ChassisStatus::kInvalidState;
     }
-    for (mr::motor::IMotor* motor : motors_) {
-      if (motor->CommitCommand() != 0) {
+    bool any_committed = false;
+    for (std::size_t index = 0; index < kWheelCount; ++index) {
+      if (!motor_registered_[index] || !motor_enabled_[index]) continue;
+      if (motors_[index]->CommitCommand() == 0) any_committed = true;
+      else if (!config_.continue_on_wheel_feedback_loss) {
         EnterFault();
         return ChassisStatus::kDeviceError;
+      } else {
+        motors_[index]->ClearPendingCommand();
+        (void)motors_[index]->Relax();
+        motor_enabled_[index] = false;
+        feedback_.wheels[index].online = false;
+        output_.wheel_output_torque_nm[index] = 0.0f;
       }
     }
     output_pending_ = false;
-    return ChassisStatus::kOk;
+    return any_committed ? ChassisStatus::kOk : ChassisStatus::kDeviceError;
   }
 
   ChassisStatus Relax() {
@@ -315,8 +354,12 @@ class Chassis final {
     }
     const bool success = RelaxRegisteredMotors();
     ResetControlState();
-    state_ = success ? ChassisState::kRegistered : ChassisState::kFault;
-    return success ? ChassisStatus::kOk : ChassisStatus::kDeviceError;
+    if (!success && !config_.continue_on_wheel_feedback_loss) {
+      state_ = ChassisState::kFault;
+      return ChassisStatus::kDeviceError;
+    }
+    state_ = ChassisState::kRegistered;
+    return ChassisStatus::kOk;
   }
 
   ChassisState state() const { return state_; }
@@ -389,12 +432,13 @@ class Chassis final {
 
   bool RelaxRegisteredMotors() {
     bool success = true;
-    for (std::size_t index = 0; index < registered_motors_; ++index) {
+    for (std::size_t index = 0; index < kWheelCount; ++index) {
+      if (!motor_registered_[index]) continue;
       mr::motor::IMotor* motor = motors_[index];
-      if (motor == nullptr) { success = false; continue; }
       motor->ClearPendingCommand();
       const bool relaxed = motor->Relax() == 0;
       const bool committed = motor->CommitCommand() == 0;
+      motor_enabled_[index] = false;
       success = success && relaxed && committed;
     }
     return success;
@@ -418,6 +462,9 @@ class Chassis final {
   mr::robotics::chassis::ChassisKinematics kinematics_{};
   // 按轮序绑定的电机设备。
   std::array<mr::motor::IMotor*, kWheelCount> motors_{};
+  // 各轮独立注册与使能状态，允许单轮故障隔离。
+  std::array<bool, kWheelCount> motor_registered_{};
+  std::array<bool, kWheelCount> motor_enabled_{};
   // 各轮最近一次通过校验的反馈，用于诊断或短暂反馈丢失处理。
   std::array<ChassisWheelFeedback, kWheelCount> last_valid_wheel_feedback_{};
   // 标记各轮是否已有可用的历史反馈。
