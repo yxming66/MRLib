@@ -10,6 +10,7 @@ float Approach(float current, float goal, float step) {
 }
 // 检查角度有限且位于机械限位内；配置校验阶段不做静默限幅。
 bool Within(float angle, const AxisLimits& limits) {
+  if (limits.cyclic) return component::math::is_finite_scalar(angle);
   return component::math::is_finite_scalar(angle) && angle >= limits.min_rad && angle <= limits.max_rad;
 }
 }

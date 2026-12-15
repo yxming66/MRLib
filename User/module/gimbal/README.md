@@ -5,6 +5,11 @@
 - YawPitchGimbal：两轴，目标 yaw_rad/pitch_rad，提供 kNormal。
 - YawPitchPitchGimbal：三轴，提供 kFolded/kLowFire/kHighFire；三轴 Normal 已移除。
 
+每轴限位由 `AxisLimits` 配置。若某轴没有机械限位（例如滑环 yaw），将
+`cyclic=true`；该轴的 min/max 会被忽略，输出目标按
+`feedback + wrap_to_pi(target - feedback)` 取距离当前位置最近的等效角，
+因此跨越 ±π 时目标不会跳变。非 cyclic 轴继续按 min/max 限幅。
+
 三轴模式行为直接写在 yaw_pitch_pitch_gimbal.cpp 内，内部 AxisGroup 复用执行器
 登记、反馈检查、限位、MIT 输出提交和故障停机，无公共 Controller/Behavior 框架。
 

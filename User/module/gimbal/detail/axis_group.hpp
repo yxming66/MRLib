@@ -21,9 +21,12 @@ class AxisGroup final {
     if (lifecycle_ != Lifecycle::kUninitialized) return Status::kInvalidState;
     for (std::size_t i = 0; i < AxisCount; ++i) {
       if (!config.axes[i] || !Finite(config.gains[i].kp) || !Finite(config.gains[i].kd) ||
-          config.gains[i].kp < 0.0f || config.gains[i].kd < 0.0f ||
-          !Finite(config.limits[i].min_rad) || !Finite(config.limits[i].max_rad) ||
-          config.limits[i].min_rad >= config.limits[i].max_rad)
+          config.gains[i].kp < 0.0f || config.gains[i].kd < 0.0f)
+        return Status::kInvalidConfiguration;
+      const auto& limits = config.limits[i];
+      if (!limits.cyclic &&
+          (!Finite(limits.min_rad) || !Finite(limits.max_rad) ||
+           limits.min_rad >= limits.max_rad))
         return Status::kInvalidConfiguration;
       for (std::size_t j = 0; j < i; ++j)
         if (config.axes[i] == config.axes[j]) return Status::kInvalidConfiguration;
@@ -85,7 +88,8 @@ class AxisGroup final {
 
   Angles ClampAngles(Angles angles) const {
     for (std::size_t i = 0; i < AxisCount; ++i)
-      angles[i] = std::clamp(angles[i], config_.limits[i].min_rad, config_.limits[i].max_rad);
+      if (!config_.limits[i].cyclic)
+        angles[i] = std::clamp(angles[i], config_.limits[i].min_rad, config_.limits[i].max_rad);
     return angles;
   }
 
@@ -101,14 +105,22 @@ class AxisGroup final {
     if (lifecycle_ != Lifecycle::kEnabled) return Status::kInvalidState;
     if (!AreFinite(target) || !AreFinite(velocity) || !AreFinite(acceleration))
       return Fault(Status::kInvalidArgument, DEVICE_ERR);
-    const auto bounded = ClampAngles(target);
+    Angles bounded = ClampAngles(target);
+    for (std::size_t i = 0; i < AxisCount; ++i) {
+      if (!config_.limits[i].cyclic || !axis_feedback_valid_[i] ||
+          !Finite(feedback_.angles[i]))
+        continue;
+      bounded[i] = feedback_.angles[i] +
+          component::math::angle_error(target[i], feedback_.angles[i]);
+    }
     Angles applied_velocity = velocity;
     if (!config_.continue_on_axis_failure) {
       for (std::size_t i = 0; i < AxisCount; ++i) {
         const auto& gains = config_.gains[i];
         float& target_velocity = applied_velocity[i];
-        if ((bounded[i] <= config_.limits[i].min_rad && target_velocity < 0.0f) ||
-            (bounded[i] >= config_.limits[i].max_rad && target_velocity > 0.0f))
+        if (!config_.limits[i].cyclic &&
+            ((bounded[i] <= config_.limits[i].min_rad && target_velocity < 0.0f) ||
+             (bounded[i] >= config_.limits[i].max_rad && target_velocity > 0.0f)))
           target_velocity = 0.0f;
         const int8_t result = config_.axes[i]->SetMIT(
             bounded[i], target_velocity, gains.kp, gains.kd, 0.0f);
@@ -129,8 +141,9 @@ class AxisGroup final {
       if (!registered_[i] || !enabled_[i] || !axis_feedback_valid_[i]) continue;
       const auto& gains = config_.gains[i];
       float& target_velocity = applied_velocity[i];
-      if ((bounded[i] <= config_.limits[i].min_rad && target_velocity < 0.0f) ||
-          (bounded[i] >= config_.limits[i].max_rad && target_velocity > 0.0f))
+      if (!config_.limits[i].cyclic &&
+          ((bounded[i] <= config_.limits[i].min_rad && target_velocity < 0.0f) ||
+           (bounded[i] >= config_.limits[i].max_rad && target_velocity > 0.0f)))
         target_velocity = 0.0f;
       const int8_t result = config_.axes[i]->SetMIT(
           bounded[i], target_velocity, gains.kp, gains.kd, 0.0f);

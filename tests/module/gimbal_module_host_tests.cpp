@@ -332,6 +332,37 @@ void TestConfiguration() {
   assert(yaw.registered == 0);
 }
 
+void TestCyclicYaw() {
+  FakeActuator yaw, pitch;
+  yaw.state.position_rad = 0.2f;
+  pitch.state.position_rad = 0.1f;
+  YawPitchGimbal gimbal;
+  auto config = TwoConfig(yaw, pitch);
+  config.limits[0] = {0.0f, 0.0f, true};
+  assert(gimbal.Register(config) == Status::kOk);
+  assert(gimbal.Enable() == Status::kOk);
+
+  // The requested target is not clamped to [-pi, pi].
+  assert(gimbal.SetTarget({4.0f, 0.2f}) == Status::kOk);
+  assert(Near(gimbal.target().yaw_rad, 4.0f));
+  assert(gimbal.Update(0.002f) == Status::kOk);
+  // Shortest equivalent target from feedback 0.2 is 4.0 - 2*pi.
+  const float two_pi = 2.0f * mr::component::math::kPi;
+  assert(Near(yaw.target, 4.0f - two_pi));
+  assert(Near(pitch.target, 0.2f));
+
+  // Cross the +/-pi seam from the other direction.
+  yaw.state.position_rad = 3.0f;
+  assert(gimbal.SetTarget({-3.0f, 0.2f}) == Status::kOk);
+  assert(gimbal.Update(0.002f) == Status::kOk);
+  assert(Near(yaw.target, 3.0f + (two_pi - 6.0f)));
+
+  // Pitch still uses its mechanical limits.
+  assert(gimbal.SetTarget({0.0f, 2.0f}) == Status::kOk);
+  assert(gimbal.Update(0.002f) == Status::kOk);
+  assert(Near(pitch.target, 0.75f));
+}
+
 void TestFaults() {
   FakeActuator a, b;
   b.register_result = -7;
@@ -386,5 +417,6 @@ int main() {
   TestFoldYawAndLevelThenPitchZero();
   TestTransitionRequiresFeedbackAndSettling();
   TestConfiguration();
+  TestCyclicYaw();
   TestFaults();
 }

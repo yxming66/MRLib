@@ -19,6 +19,10 @@ struct AxisGains { float kp = 0.0f; float kd = 0.0f; };
 struct AxisLimits {
   float min_rad = -component::math::kPi;
   float max_rad = component::math::kPi;
+  // Cyclic axes have no mechanical position limit. Their output target is
+  // resolved as feedback + wrap_to_pi(requested - feedback), i.e. the shortest
+  // rotation from the current angle, so crossing +/-pi is continuous.
+  bool cyclic = false;
 };
 
 template <std::size_t AxisCount>
