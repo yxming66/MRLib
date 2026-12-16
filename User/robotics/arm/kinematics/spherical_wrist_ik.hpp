@@ -69,14 +69,13 @@ inline bool FitAngle(Scalar angle, Scalar reference, const JointLimits& limits,
   return true;
 }
 
-// This closed form uses a perpendicular shoulder, parallel/antiparallel
-// elbow axes, and a spherical wrist. All geometry is derived from the FK model.
 struct Geometry {
   KinematicFrames<6> home;
   Vec3 wrist_center;
   Vec3 wrist_to_tool;
-  Scalar elbow_sign = 1.0f;
-
+  Scalar elbow_sign = 1.0f;//j1,j2轴是否同向
+  
+/*校验球形腕机械臂模型*/
   bool Configure(const ArmModel<6>& model) {
     for (int i = 0; i < 6; ++i) {
       if (model.Joint(i).type != JointType::kRevolute) return false;
@@ -87,7 +86,29 @@ struct Geometry {
     if (std::abs(dot(a[0], a[1])) > kAxisTolerance ||
         cross(a[1], a[2]).norm() > kAxisTolerance) return false;
     elbow_sign = dot(a[1], a[2]) < 0.0f ? -1.0f : 1.0f;
+    /*校验wrist_center
 
+    求point_axis4&axis5，但由于可能异面，所以求axis交点位置
+    axis4上的点 P = o₃ + t·a₃ 
+    axis5上的点 Q = o₄ + s·a₄ ;交点为伪wrist_center,由P=Q,δ = o₄ − o₃
+      =>t·â₃ − s·â₄ = δ
+      令vec_o₄toP(t) = P(t) − o₄ = t·â₃ − δ
+    求vec_o₄toP垂直分量模长：
+      dist⊥²(t) = ‖vec_o₄toP(t)‖² − (vec_o₄toP(t)·â₄)²  ≡  f(t)；
+        其中  ‖vec_o₄toP(t)‖² = t² − 2t(â₃·δ) + ‖δ‖²
+              vec_o₄toP(t)·â₄ = t·d − δ·â₄
+    求f(t)min:
+      d = â₃ · â₄
+      f(t) = t²(1 − d²) − 2t[(â₃·δ) − d(δ·â₄)] + [‖δ‖² − (δ·â₄)²]
+      df/dt = 2t(1 − d²) − 2[(â₃·δ) − d(δ·â₄)] = 0
+      t* = [(â₃·δ) − d(δ·â₄)] / (1 − d²)
+    得伪腕心p_wc = o₃ + t*·â₃
+    校验腕心是否落在axis5&axis6：
+      ‖(p_wc − o₄) − [(p_wc − o₄)·â₄]â₄‖ ≤ ε
+      ‖(p_wc − o₅) − [(p_wc − o₅)·â₅]â₅‖ ≤ ε
+
+    酣畅淋漓！！！
+    */
     const Scalar axes_dot = dot(a[3], a[4]);
     const Scalar determinant = 1.0f - axes_dot * axes_dot;
     if (determinant <= kAxisTolerance || cross(a[4], a[5]).norm() <= kAxisTolerance)
@@ -95,6 +116,7 @@ struct Geometry {
     const Vec3 delta = o[4] - o[3];
     const Scalar along_j4 = (dot(a[3], delta) - axes_dot * dot(a[4], delta)) / determinant;
     wrist_center = o[3] + a[3] * along_j4;
+
     if (Perpendicular(wrist_center - o[4], a[4]).norm() > kLengthToleranceM ||
         Perpendicular(wrist_center - o[5], a[5]).norm() > kLengthToleranceM) return false;
     if (Perpendicular(o[2] - o[1], a[1]).norm() <= kLengthToleranceM ||
