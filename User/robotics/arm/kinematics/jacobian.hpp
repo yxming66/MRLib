@@ -22,14 +22,16 @@ inline bool TryComputeJacobianFromFrames(const ArmModel<DoF>& model,
     const JointModel& joint = model.Joint(index);
     Vec3 linear = mr::component::math::matrix::zeros<3, 1>();
     Vec3 angular = mr::component::math::matrix::zeros<3, 1>();
-    if (joint.type == JointType::kRevolute) {
-      linear = mr::component::math::vector3f::cross(
-          frames.joint_axis_world[index], end_position - frames.joint_origin_world[index]);
-      angular = frames.joint_axis_world[index];
-    } else {
-      linear = frames.joint_axis_world[index];
+    switch(joint.type){
+      case JointType::kRevolute:
+        linear = mr::component::math::vector3f::cross(
+            frames.joint_axis_world[index], end_position - frames.joint_origin_world[index]);
+        angular = frames.joint_axis_world[index];
+        break;
+      case JointType::kPrismatic:
+        linear = frames.joint_axis_world[index];
+        break;
     }
-
     for (int row = 0; row < 3; ++row) {
       result(row, index) = linear[row][0];
       result(row + 3, index) = angular[row][0];

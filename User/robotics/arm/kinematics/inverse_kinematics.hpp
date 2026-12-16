@@ -14,18 +14,18 @@ namespace mr::robotics::arm::kinematics {
 constexpr int kMaximumInverseKinematicsIterations = 64;
 
 struct InverseKinematicsOptions {
-  int max_iterations;
-  Scalar position_tolerance;
-  Scalar orientation_tolerance;
-  Scalar damping;
-  Scalar max_joint_step;
-  Twist6 task_weights;
-  bool use_orientation;
-  bool enforce_position_limits;
-  bool enable_adaptive_damping;
-  Scalar singularity_sigma_safe;
-  Scalar singularity_sigma_stop;
-  Scalar maximum_damping;
+  int max_iterations;//最大迭代次数，默认 32，代码里最多 64
+  Scalar position_tolerance;//位置误差收敛阈值，默认 1e-3 m
+  Scalar orientation_tolerance;//姿态误差收敛阈值，默认 1e-3 rad
+  Scalar damping;//阻尼最小二乘的初始阻尼 λ
+  Scalar max_joint_step;//每次迭代每个关节最大允许变化量
+  Twist6 task_weights;//	六个误差分量的权重，用来区分位置/姿态
+  bool use_orientation;//	是否要求姿态也到达目标
+  bool enforce_position_limits;//	是否限制关节角在模型限位内
+  bool enable_adaptive_damping;//	是否启用自适应阻尼，避免奇异位姿导致的数值不稳定
+  Scalar singularity_sigma_safe;//	奇异值判断阈值，低于该值时启用自适应阻尼
+  Scalar singularity_sigma_stop;//	奇异值判断阈值，低于该值时停止迭代
+  Scalar maximum_damping;//  自适应阻尼的最大值，避免过大阻尼导致收敛过慢
 
   InverseKinematicsOptions()
       : max_iterations(32),
@@ -298,6 +298,7 @@ inline InverseKinematicsResult<DoF> SolveInverseKinematics(
     const ArmModel<DoF>& model,
     const InverseKinematicsRequest<DoF>& request,
     const InverseKinematicsOptions& options) {
+      
   InverseKinematicsResult<DoF> result;
 
   if (!IsModelValid(model)) {

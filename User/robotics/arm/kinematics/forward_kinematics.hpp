@@ -42,10 +42,12 @@ inline Vec3 NormalizeAxis(const Vec3& axis) {
 inline Transform MakeJointMotion(const JointModel& joint, Scalar position) {
   const Vec3 axis = NormalizeAxis(joint.axis_in_joint_frame);
   const Scalar coordinate = position + joint.position_offset;
-  if (joint.type == JointType::kRevolute) {
-    return mr::robotics::core::TransformFromAxisAngle(axis, coordinate);
+  switch(joint.type){
+    case JointType::kRevolute:
+      return mr::robotics::core::TransformFromAxisAngle(axis, coordinate);
+    case JointType::kPrismatic:
+      return mr::robotics::core::TransformFromTranslation(axis * coordinate);
   }
-  return mr::robotics::core::TransformFromTranslation(axis * coordinate);
 }
 
 }  // namespace internal
