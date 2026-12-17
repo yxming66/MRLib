@@ -209,6 +209,18 @@ class Solver {
       const auto& joint = model_.Joint(i);
       prefix = prefix * joint.parent_to_joint * kinematics::internal::MakeJointMotion(joint, q(i, 0));
     }
+    /*
+    Rdesired=Rtarget*(Rarm*Rhome_end)T=Ra(q4)*Rb(q5)*Rc(q6)≡Ra(q4)*Rb(q5)-----(1)
+    target_axis=Rdesired*c-----(2)
+    令Ra(q4)*Rb(q5)*c=target_axis 由于J4 绕 a 旋转，不会改变任何向量在 a 方向上的投影。
+    =>a*Ra(q4)*Rb(q5)=a*Rb(q5)=target_axis-----(3)
+    由rodrigues，Rb(q5)*c = c*cos(q5) + (b×c)*sin(q5) + b*(b·c)*(1−cos(q5))----(4)
+    由(1),(2),(3),(4)得：
+      a·[c*cos(q5) + (b×c)*sin(q5) + b*(b·c)*(1−cos(q5))] = a·target_axis
+      =>cos(q5)*a·c + sin(q5)*a·(b×c) + (1−cos(q5))*a·b*(b·c) = a·target_axis
+      =>cos(q5)*(a·c − a·b*(b·c)) + sin(q5)*a·(b×c) = a·target_axis − a·b*(b·c)
+      得A=a·(c − b*(b·c)), B=a·(b×c), C=a·(target_axis − b*(b·c))
+    */
     const Rotation arm_rotation = RotationOf(prefix) * RotationOf(geometry_.home.link_frame[2]).transpose();
     const auto& home_axis = geometry_.home.joint_axis_world;
     const Vec3 a = arm_rotation * home_axis[3];
@@ -216,8 +228,8 @@ class Solver {
     const Vec3 c = arm_rotation * home_axis[5];
     const Rotation desired = RotationOf(target_) * (arm_rotation * RotationOf(geometry_.home.end_effector)).transpose();
     const Vec3 target_axis = desired * c;
-    // J6 leaves c fixed and J4 leaves the projection onto a fixed.
     const Angles middle = WristMiddleAngles(a, b, c, target_axis);
+
     for (const Scalar j5 : middle) {
       if (!Fit(4, j5, q)) continue;
       const Rotation r5 = RotationFromAxisAngle(b, q(4, 0));
