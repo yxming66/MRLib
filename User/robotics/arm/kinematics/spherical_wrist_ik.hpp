@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 
+#include "component/math/range_limits.hpp"
 #include "forward_kinematics.hpp"
 #include "pose_error.hpp"
 
@@ -15,6 +16,9 @@ using mr::component::math::kPi;
 using mr::component::math::kTwoPi;
 using mr::component::math::matrix::dot;
 using mr::component::math::vector3f::cross;
+using mr::component::math::vector3f::angle_about_axis;
+using mr::component::math::fit_periodic_angle;
+using mr::component::math::vector3f::perpendicular;
 using mr::robotics::core::RotationFromAxisAngle;
 using mr::robotics::core::RotationOf;
 using mr::robotics::core::TranslationOf;
@@ -22,15 +26,6 @@ using mr::robotics::core::TranslationOf;
 constexpr Scalar kAxisTolerance = 1.0e-5f;
 constexpr Scalar kLengthToleranceM = 1.0e-5f;
 
-inline Vec3 Perpendicular(const Vec3& v, const Vec3& axis) {
-  return v - axis * dot(v, axis);
-}
-
-inline Scalar AngleAbout(const Vec3& axis, const Vec3& from, const Vec3& to) {
-  const Vec3 start = Perpendicular(from, axis);
-  const Vec3 end = Perpendicular(to, axis);
-  return std::atan2(dot(axis, cross(start, end)), dot(start, end));
-}
 
 // Solve A*cos(q) + B*sin(q) = C, including the free-angle case.
 struct Angles {
@@ -51,30 +46,12 @@ inline Angles SolveTrig(Scalar a, Scalar b, Scalar c, Scalar reference) {
   return {{phase + offset, phase - offset}, 2};
 }
 
-// Find the equivalent angle closest to the previous command, within limits.
-inline bool FitAngle(Scalar angle, Scalar reference, const JointLimits& limits,
-                     bool enforce_limits, Scalar& fitted) {
-  if (!std::isfinite(angle)) return false;
-  Scalar turns = std::round((reference - angle) / kTwoPi);
-  if (!enforce_limits || !limits.position_enabled) {
-    fitted = angle + turns * kTwoPi;
-    return true;
-  }
-  constexpr Scalar kRoundoff = 2.0e-6f;
-  const Scalar min_turn = std::ceil((limits.position_min - angle - kRoundoff) / kTwoPi);
-  const Scalar max_turn = std::floor((limits.position_max - angle + kRoundoff) / kTwoPi);
-  if (min_turn > max_turn) return false;
-  fitted = std::clamp(angle + std::clamp(turns, min_turn, max_turn) * kTwoPi,
-                      limits.position_min, limits.position_max);
-  return true;
-}
-
 struct Geometry {
   KinematicFrames<6> home;
   Vec3 wrist_center;
   Vec3 wrist_to_tool;
   Scalar elbow_sign = 1.0f;//j1,j2轴是否同向
-  
+
 /*校验球形腕机械臂模型*/
   bool Configure(const ArmModel<6>& model) {
     for (int i = 0; i < 6; ++i) {
@@ -89,7 +66,7 @@ struct Geometry {
     /*校验wrist_center
 
     求point_axis4&axis5，但由于可能异面，所以求axis交点位置
-    axis4上的点 P = o₃ + t·a₃ 
+    axis4上的点 P = o₃ + t·a₃
     axis5上的点 Q = o₄ + s·a₄ ;交点为伪wrist_center,由P=Q,δ = o₄ − o₃
       =>t·â₃ − s·â₄ = δ
       令vec_o₄toP(t) = P(t) − o₄ = t·â₃ − δ
@@ -117,10 +94,10 @@ struct Geometry {
     const Scalar along_j4 = (dot(a[3], delta) - axes_dot * dot(a[4], delta)) / determinant;
     wrist_center = o[3] + a[3] * along_j4;
 
-    if (Perpendicular(wrist_center - o[4], a[4]).norm() > kLengthToleranceM ||
-        Perpendicular(wrist_center - o[5], a[5]).norm() > kLengthToleranceM) return false;
-    if (Perpendicular(o[2] - o[1], a[1]).norm() <= kLengthToleranceM ||
-        Perpendicular(wrist_center - o[2], a[1]).norm() <= kLengthToleranceM) return false;
+    if (perpendicular(wrist_center - o[4], a[4]).norm() > kLengthToleranceM ||
+        perpendicular(wrist_center - o[5], a[5]).norm() > kLengthToleranceM) return false;
+    if (perpendicular(o[2] - o[1], a[1]).norm() <= kLengthToleranceM ||
+        perpendicular(wrist_center - o[2], a[1]).norm() <= kLengthToleranceM) return false;
 
     wrist_to_tool = RotationOf(home.end_effector).transpose() *
                     (TranslationOf(home.end_effector) - wrist_center);
@@ -139,12 +116,28 @@ class Solver {
     if (!geometry_.Configure(model_)) return false;
     const auto& a = geometry_.home.joint_axis_world;
     const auto& o = geometry_.home.joint_origin_world;
+
+    /*
+      令s=target_wrist - o[0]=s⊥ + s∥
+      s'(θ) = R(s⊥ + s∥) = R s⊥ + R s∥ = R(a₀,θ)s⊥ + s∥
+      由rodrigues，R(a,θ)v = v·cosθ + (a×v)·sinθ + a·(a·v)·(1−cosθ)
+      s'(θ) = s⊥·cosθ + (a₀×s⊥)·sinθ + s∥ (1)
+      由约束，a[1]·s'(θ)=a[1]·(wrist_center - o[0])=d (2)
+      由(1)(2)得：
+        a₁ · [ cosθ·s⊥ + sinθ·(a₀×s⊥) + s∥ ] = a₁ · w => cosθ·(a₁·s⊥) + sinθ·(a₁·(a₀×s⊥)) + (a₁·s∥) = a₁·w
+        =>cosθ·(a₁·s⊥) + sinθ·(a₁·(a₀×s⊥)) = a₁·w − a₁·s∥ = a₁·(w − s∥)
+        得A=a₁·s⊥, B=a₁·(a₀×s⊥), C=a₁·(w − s∥)
+      解A*cosθ + B*sinθ = C，即r·cos(θ − φ)=C
+        r = √(A² + B²); ratio = C / r; φ = atan2(B, A) offset = acos(ratio)
+        θ = φ ± offset
+        */
     const Vec3 target_wrist = TranslationOf(target_) - RotationOf(target_) * geometry_.wrist_to_tool;
     const Vec3 shoulder_delta = target_wrist - o[0];
-    const Vec3 radial = Perpendicular(shoulder_delta, a[0]);
+    const Vec3 radial = perpendicular(shoulder_delta, a[0]);
     // Undo J1 so the wrist has the same axial coordinate along J2 as at home.
     const Angles shoulders = SolveTrig(dot(a[1], radial), dot(a[1], cross(a[0], radial)),
         dot(a[1], geometry_.wrist_center - o[0] - (shoulder_delta - radial)), -seed_(0, 0));
+
     for (const Scalar undo_j1 : shoulders) {
       const Vec3 wrist = o[0] + RotationFromAxisAngle(a[0], undo_j1) * shoulder_delta;
       SolveElbow(-undo_j1, wrist);
@@ -157,33 +150,48 @@ class Solver {
 
  private:
   bool Fit(int index, Scalar angle, JointVector<6>& q) const {
-    return FitAngle(angle, seed_(index, 0), model_.Joint(index).limits, enforce_limits_, q(index, 0));
+    const JointLimits& limits = model_.Joint(index).limits;
+    return fit_periodic_angle(angle, seed_(index, 0), limits.position_min, limits.position_max,
+                               enforce_limits_ && limits.position_enabled, q(index, 0));
   }
 
   void SolveElbow(Scalar j1, const Vec3& wrist) {
+    /*
+    upper（J2toJ3，大臂向量）forearm (J3toWrist，小臂向量) planar_target (J2toWrist，平面目标向量)
+    arm=upper+forearm
+    设转elbows后，arm与planar_target重合,即求解elbows
+    ||arm`||= ||planar_target|| ----(1)
+    arm`= upper + R*forearm => ||arm`||² = ||upper||² + ||forearm||² + 2*upper*R(a1,elbows)*forearm ----(2)
+    (2)代入（1）=>upper*R(a1,elbows)*forearm = (||planar_target||² - ||upper||² - ||forearm||²)/2
+    由rodrigues，R(a,θ)v = v·cosθ + (a×v)·sinθ + a·(a·v)·(1−cosθ) => R(a1,elbows)*forearm=cos(elbows)*forearm + sin(elbows)*(a1×forearm)
+
+    得：upper*(cos(elbows)*forearm + sin(elbows)*(a1×forearm)) = (||planar_target||² - ||upper||² - ||forearm||²)/2
+    A=upper*forearm, B=upper*(a1×forearm), C=(||planar_target||² - ||upper||² - ||forearm||²)/2
+    */
     const auto& o = geometry_.home.joint_origin_world;
     const Vec3& axis = geometry_.home.joint_axis_world[1];
-    const Vec3 upper = Perpendicular(o[2] - o[1], axis);
-    const Vec3 forearm = Perpendicular(geometry_.wrist_center - o[2], axis);
-    const Vec3 planar_target = Perpendicular(wrist - o[1], axis);
-    // Law of cosines on the plane normal to the parallel J2 and J3 axes.
+    const Vec3 upper = perpendicular(o[2] - o[1], axis);
+    const Vec3 forearm = perpendicular(geometry_.wrist_center - o[2], axis);
+    const Vec3 planar_target = perpendicular(wrist - o[1], axis);
     const Scalar cosine_term = (dot(planar_target, planar_target) - dot(upper, upper) -
                                 dot(forearm, forearm)) * 0.5f;
     const Angles elbows = SolveTrig(dot(upper, forearm), dot(upper, cross(axis, forearm)),
                                    cosine_term, seed_(2, 0) * geometry_.elbow_sign);
     JointVector<6> q{};
     if (!Fit(0, j1, q)) return;
+    //选择肘部解，求解j2
     for (const Scalar elbow : elbows) {
       if (!Fit(2, elbow * geometry_.elbow_sign, q)) continue;
       const Vec3 arm = upper + RotationFromAxisAngle(axis, elbow) * forearm;
-      const Scalar j2 = arm.norm() > kLengthToleranceM ? AngleAbout(axis, arm, planar_target) : seed_(1, 0);
+      const Scalar j2 = arm.norm() > kLengthToleranceM ? angle_about_axis(axis, arm, planar_target) : seed_(1, 0);
+
       if (Fit(1, j2, q)) SolveWrist(q);
     }
   }
 
   Angles WristMiddleAngles(const Vec3& a, const Vec3& b, const Vec3& c,
                            const Vec3& target_axis) const {
-    const Vec3 radial = Perpendicular(c, b);
+    const Vec3 radial = perpendicular(c, b);
     const Scalar cosine = dot(a, radial);
     const Scalar sine = dot(a, cross(b, radial));
     if (std::abs(dot(a, b)) > kAxisTolerance || std::abs(dot(c, b)) > kAxisTolerance) {
@@ -214,15 +222,15 @@ class Solver {
       if (!Fit(4, j5, q)) continue;
       const Rotation r5 = RotationFromAxisAngle(b, q(4, 0));
       const Vec3 after_j5 = r5 * c;
-      if (Perpendicular(after_j5, a).norm() <= 1.0e-5f &&
-          Perpendicular(target_axis, a).norm() <= 1.0e-5f) {
+      if (perpendicular(after_j5, a).norm() <= 1.0e-5f &&
+          perpendicular(target_axis, a).norm() <= 1.0e-5f) {
         SolveSingularWrist(a, r5 * cross(c, b), r5, desired, dot(a, after_j5) < 0.0f ? -1.0f : 1.0f, q);
       }
-      const Scalar j4 = AngleAbout(a, after_j5, target_axis);
+      const Scalar j4 = angle_about_axis(a, after_j5, target_axis);
       if (!Fit(3, j4, q)) continue;
       const Rotation partial = RotationFromAxisAngle(a, q(3, 0)) * r5;
       const Vec3 reference = cross(c, b);
-      if (Fit(5, AngleAbout(c, reference, partial.transpose() * desired * reference), q)) Consider(q);
+      if (Fit(5, angle_about_axis(c, reference, partial.transpose() * desired * reference), q)) Consider(q);
     }
   }
 
@@ -230,7 +238,7 @@ class Solver {
                          const Rotation& desired, Scalar sign, JointVector<6> q) {
     // At wrist singularity only q4 + sign*q6 is observable. Choose the
     // nearest feasible split for each neighboring equivalent combined angle.
-    const Scalar combined = AngleAbout(a, reference, desired * r5.transpose() * reference);
+    const Scalar combined = angle_about_axis(a, reference, desired * r5.transpose() * reference);
     Scalar low4, high4, low6, high6;
     Bounds(3, 1.0f, low4, high4);
     Bounds(5, sign, low6, high6);

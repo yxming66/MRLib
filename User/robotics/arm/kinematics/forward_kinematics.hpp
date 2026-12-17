@@ -47,6 +47,8 @@ inline Transform MakeJointMotion(const JointModel& joint, Scalar position) {
       return mr::robotics::core::TransformFromAxisAngle(axis, coordinate);
     case JointType::kPrismatic:
       return mr::robotics::core::TransformFromTranslation(axis * coordinate);
+    default:
+      return mr::component::math::matrix::identity<4>();
   }
 }
 

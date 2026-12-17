@@ -12,6 +12,8 @@
 // 数值范围和限幅工具。使用方式：构造 Range/Limit 配置后调用 Clamp 或 Contains，
 // 用于在命令进入控制器或协议编码前完成边界检查。
 
+#include <algorithm>
+#include <cmath>
 #include <stdint.h>
 
 #include "scalar.hpp"
@@ -83,6 +85,27 @@ struct RangeProjection {
   }
 };
 
+// 将周期角度调整到与 reference 最接近的等价值；可选要求结果落在 [lower, upper]。
+// constrain_range=false 时仅选择最近的 2π 等价角，不检查边界。
+inline bool fit_periodic_angle(Scalar angle, Scalar reference, Scalar lower, Scalar upper,
+                               bool constrain_range, Scalar& fitted) {
+  if (!is_finite_scalar(angle) || !is_finite_scalar(reference)) return false;
+  if (constrain_range &&
+      (!is_finite_scalar(lower) || !is_finite_scalar(upper) || lower > upper)) return false;
+
+  const Scalar turns = std::round((reference - angle) / kTwoPi);
+  if (!constrain_range) {
+    fitted = angle + turns * kTwoPi;
+    return is_finite_scalar(fitted);
+  }
+
+  constexpr Scalar kRoundoff = 2.0e-6f;
+  const Scalar min_turn = std::ceil((lower - angle - kRoundoff) / kTwoPi);
+  const Scalar max_turn = std::floor((upper - angle + kRoundoff) / kTwoPi);
+  if (min_turn > max_turn) return false;
+  fitted = std::clamp(angle + std::clamp(turns, min_turn, max_turn) * kTwoPi, lower, upper);
+  return is_finite_scalar(fitted);
+}
 inline Scalar clamp_to_range(Scalar value, Scalar lower, Scalar upper) {
   return clamp_scalar(value, lower, upper);
 }
