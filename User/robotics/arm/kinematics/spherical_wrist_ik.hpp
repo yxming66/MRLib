@@ -276,9 +276,20 @@ class Solver {
                          const Rotation& desired, Scalar sign, JointVector<6> q) {
     /* 奇异点自由度退化，只能求出 q4 + sign*q6。为每个相邻的等效组合角度选择最近的可行分割。 */
     const Scalar combined = angle_about_axis(a, reference, desired * r5.transpose() * reference);
+    const auto joint_bounds = [this](int index, Scalar bound_sign,
+                                     Scalar& low, Scalar& high) {
+      const auto& limits = model_.Joint(index).limits;
+      if (!enforce_limits_ || !limits.position_enabled) {
+        low = -std::numeric_limits<Scalar>::infinity();
+        high = -low;
+        return;
+      }
+      low = bound_sign > 0.0f ? limits.position_min : -limits.position_max;
+      high = bound_sign > 0.0f ? limits.position_max : -limits.position_min;
+    };
     Scalar low4, high4, low6, high6;
-    Bounds(3, 1.0f, low4, high4);
-    Bounds(5, sign, low6, high6);
+    joint_bounds(3, 1.0f, low4, high4);
+    joint_bounds(5, sign, low6, high6);
     const Scalar ideal = seed_(3, 0) + sign * seed_(5, 0);
     /* low4 + low6 ≤ combined + 2π·turn ≤ high4 + high6 
        => kmin=ceil((low4 + low6 - combined) / 2π), kmax=floor((high4 + high6 - combined) / 2π) */
@@ -298,17 +309,6 @@ class Solver {
       q(5, 0) = sign * (sum - q(3, 0));
       Consider(q);
     }
-  }
-
-  void Bounds(int index, Scalar sign, Scalar& low, Scalar& high) const {
-    const auto& limits = model_.Joint(index).limits;
-    if (!enforce_limits_ || !limits.position_enabled) {
-      low = -std::numeric_limits<Scalar>::infinity();
-      high = -low;
-      return;
-    }
-    low = sign > 0.0f ? limits.position_min : -limits.position_max;
-    high = sign > 0.0f ? limits.position_max : -limits.position_min;
   }
 
   void Consider(const JointVector<6>& q) {
