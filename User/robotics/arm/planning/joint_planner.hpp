@@ -1,7 +1,5 @@
 #pragma once
 
-// Fixed-size synchronized joint-space planning with quintic time profiles.
-// Configure is intended for target changes; Sample is the periodic operation.
 
 #include <array>
 #include <cmath>
