@@ -129,6 +129,24 @@ static void Trajectories() {
   assert(!tr::sample_cubic_blend(NAN, 1).valid);
   assert(tr::cubic_blend_duration_from_limits(1, 1, 1, NAN) < 0);
 
+  // 用已知多项式及其解析导数校验，q(t) = 1 - t + t² + t⁵，T = 2 秒。
+  tr::QuinticBernstein curve;
+  assert(!curve.Sample(0).valid);
+  assert(curve.Configure({1, -1, 2}, {35, 83, 162}, 2));
+  for (int i = 0; i <= 100; ++i) {
+    const double t = i / 50.0;
+    const auto x = curve.Sample(t);
+    assert(x.valid && x.finished == (i == 100));
+    assert(std::fabs(x.position - (1 - t + t*t + std::pow(t, 5))) < 1e-11);
+    assert(std::fabs(x.velocity - (-1 + 2*t + 5*std::pow(t, 4))) < 1e-11);
+    assert(std::fabs(x.acceleration - (2 + 20*t*t*t)) < 1e-11);
+  }
+  assert(!curve.Configure({}, {}, 0) && !curve.Configure({}, {0, NAN, 0}, 1));
+  assert(curve.Sample(3).velocity == 83 && curve.Sample(-1).velocity == -1);
+  assert(!curve.Sample(NAN).valid && curve.WithinLimits(83, 162));
+  assert(curve.Configure({0, 1, 0}, {0, -1, 0}, 1));
+  assert(!curve.WithinPosition(-0.1, 0.1) && !curve.WithinLimits(2, 1));
+
   for (const double distance : {-2.0, 0.1, 10.0}) {
     const double duration = tr::quintic_blend_duration_from_limits(distance, 2.0, 3.0);
     assert(duration > 0.0);

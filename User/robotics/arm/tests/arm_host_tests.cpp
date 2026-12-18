@@ -132,8 +132,6 @@ void TestSphericalWristIk() {
 void TestVectorProjectionUtilities() {
   using mr::component::math::vector3f::perpendicular_component;
   using mr::component::math::vector3f::project_onto;
-  using mr::component::math::vector3f::angle_about_axis;
-  using mr::component::math::fit_periodic_angle;
   mr::robotics::core::Vec3 vector;
   vector[0][0] = 1.0f;
   vector[1][0] = 2.0f;
@@ -166,6 +164,8 @@ void TestVectorProjectionUtilities() {
 
 }
 int main() {
+  using mr::component::math::vector3f::angle_about_axis;
+  using mr::component::math::fit_periodic_angle;
   TestVectorProjectionUtilities();
   TestSphericalWristIk();
   JointModel joints[2];
@@ -942,14 +942,18 @@ int main() {
              JointFollowPhase::kWaitingForTakeover,
          "reentering follow mode requires a new takeover request");
 
-  // Unequal joint travels stay in phase. Retargeting starts from the running sample.
+  // 不同行程的关节同步起停，改目标时从当前规划状态衔接。
   mr::robotics::arm::planning::QuinticJointPlanner<2> quintic;
   mr::robotics::arm::planning::JointPlanSample<2> start;
   mr::robotics::arm::JointVector<2> goal{};
   goal[0][0] = 0.8f;
   goal[1][0] = -0.2f;
   constexpr float quintic_dt = 0.002f;
-  Expect(quintic.TryConfigure(controller_model, start, goal, quintic_dt), "shared quintic configures");
+  Expect(quintic.TryConfigure(controller_model, start.position, goal, quintic_dt), "shared quintic configures");
+  const auto initial = quintic.Advance(0.0f);
+  for (int i = 0; i < 2; ++i)
+    Expect(initial.valid && initial.velocity[i][0] == 0 && initial.acceleration[i][0] == 0,
+           "position-only plan starts at rest");
   auto running = quintic.Advance(0.2f);
   Expect(running.valid && !running.finished && running.velocity[0][0] > 0.0f &&
              Near(running.position[0][0] / goal[0][0], running.position[1][0] / goal[1][0], 1.0e-5f),
@@ -965,17 +969,44 @@ int main() {
                Near(next.acceleration[axis][0], running.acceleration[axis][0], 1.0e-5f),
            "reversal preserves position, velocity and acceleration at the splice");
   }
-  for (int step = 0; step < 2500 && !next.finished; ++step) {
+  int replan_ticks = 0;
+  while (replan_ticks < 2500 && !next.finished) {
+    ++replan_ticks;
     next = quintic.Advance(quintic_dt);
+    for (int i = 0; i < 2; ++i)
+      Expect(next.valid && (next.finished || next.velocity[i][0] != 0 || next.acceleration[i][0] != 0),
+             "neither reversing axis settles before the shared endpoint");
     Expect(IsJointPositionSafe(controller_model, next.position) &&
                mr::robotics::arm::safety::IsJointVelocitySafe(controller_model, next.velocity) &&
                mr::robotics::arm::safety::IsJointAccelerationSafe(controller_model, next.acceleration),
            "synchronized quintic respects all limits");
   }
+  Expect(next.finished && Near(next.time_from_start_s, replan_ticks * quintic_dt, 1.0e-6f),
+         "replanning ends on a control tick");
   Expect(next.finished && Near(next.position[0][0], goal[0][0], 1.0e-6f) &&
              Near(next.position[1][0], goal[1][0], 1.0e-6f) &&
              next.velocity[0][0] == 0.0f && next.velocity[1][0] == 0.0f,
          "both axes end stopped at the new target on the same tick");
+
+  Expect(next.acceleration[0][0] == 0 && next.acceleration[1][0] == 0,
+         "replanned axes finish at zero acceleration");
+  Expect(quintic.TryConfigure(controller_model, goal, start.position, quintic_dt),
+         "rest-to-rest return configures");
+  auto stopped = quintic.Advance(0.0f);
+  int rest_ticks = 0;
+  while (!stopped.finished && rest_ticks < 2500) {
+    ++rest_ticks;
+    stopped = quintic.Advance(quintic_dt);
+    Expect(stopped.valid && (stopped.finished ||
+               (stopped.velocity[0][0] > 0 && stopped.velocity[1][0] < 0)),
+           "both moving axes start on the first tick and move until the last tick");
+  }
+  Expect(Near(stopped.time_from_start_s, rest_ticks * quintic_dt, 1.0e-6f),
+         "rest-to-rest motion ends on a control tick");
+  for (int i = 0; i < 2; ++i)
+    Expect(stopped.valid && stopped.finished && stopped.position[i][0] == start.position[i][0] &&
+               stopped.velocity[i][0] == 0 && stopped.acceleration[i][0] == 0,
+           "position-only plan ends at rest");
 
   ArmController<2> synchronized_follower(controller_model, controller_config);
   mr::robotics::arm::JointState<2> moving_feedback;
