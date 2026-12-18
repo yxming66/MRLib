@@ -1,14 +1,14 @@
 #pragma once
 
-// Fixed-size synchronized joint-space planning.
+// Fixed-size synchronized joint-space planning with quintic time profiles.
 // Configure is intended for target changes; Sample is the periodic operation.
 
 #include <array>
+#include <cmath>
 
 #include "component/math/matrix.hpp"
 #include "component/math/scalar.hpp"
-#include "component/trajectory/synchronized_profile.hpp"
-#include "component/trajectory/trapezoid.hpp"
+#include "component/trajectory/quintic_blend.hpp"
 #include "../core/types.hpp"
 
 namespace mr::robotics::arm::planning {
@@ -50,11 +50,8 @@ class JointPlanner {
   static_assert(DoF > 0, "JointPlanner requires at least one joint");
 
  public:
-  using Profile = mr::comp::traj::SynchronizedProfile<
-      DoF, mr::comp::traj::TrapezoidProfile>;
-
   JointPlanner()
-      : request_(), profile_(), duration_s_(0.0f), valid_(false) {}
+      : request_(), duration_s_(0.0f), valid_(false) {}
 
   bool Configure(const JointPlanRequest<DoF>& request) {
     valid_ = false;
@@ -68,7 +65,7 @@ class JointPlanner {
       return false;
     }
 
-    std::array<mr::comp::traj::TrapezoidProfile::Config, DoF> axis_configs{};
+    double duration = 0.0;
     for (int index = 0; index < DoF; ++index) {
       const Scalar max_velocity = request.max_velocity[index][0];
       const Scalar max_acceleration = request.max_acceleration[index][0];
@@ -76,18 +73,16 @@ class JointPlanner {
           !mr::component::math::is_positive_scalar(max_acceleration)) {
         return false;
       }
-      axis_configs[index].distance =
-          request.goal[index][0] - request.start[index][0];
-      axis_configs[index].max_velocity = max_velocity;
-      axis_configs[index].max_acceleration = max_acceleration;
-      axis_configs[index].epsilon = mr::component::math::kDefaultEpsilon;
+      const double distance = static_cast<double>(request.goal[index][0]) -
+                              static_cast<double>(request.start[index][0]);
+      const double axis_duration =
+          mr::comp::traj::quintic_blend_duration_from_limits(
+              distance, max_velocity, max_acceleration);
+      if (!std::isfinite(axis_duration) || axis_duration < 0.0) return false;
+      if (axis_duration > duration) duration = axis_duration;
     }
 
-    if (!profile_.Configure(axis_configs)) {
-      return false;
-    }
-
-    duration_s_ = profile_.Duration();
+    duration_s_ = static_cast<Scalar>(duration);
     valid_ = mr::component::math::is_finite_scalar(duration_s_);
     if (!valid_) {
       duration_s_ = 0.0f;
@@ -103,16 +98,23 @@ class JointPlanner {
       return sample;
     }
 
+    const auto blend = mr::comp::traj::sample_quintic_blend(
+        static_cast<double>(elapsed_s), static_cast<double>(duration_s_));
+    if (!blend.valid) {
+      return sample;
+    }
+
     sample.valid = true;
     for (int index = 0; index < DoF; ++index) {
-      const mr::comp::traj::ScalarMotionSample axis_sample =
-          profile_.SampleAxis(static_cast<uint16_t>(index), elapsed_s);
+      const double distance = static_cast<double>(request_.goal[index][0]) -
+                              static_cast<double>(request_.start[index][0]);
       sample.position[index][0] =
-          request_.start[index][0] + axis_sample.position;
-      sample.velocity[index][0] = axis_sample.velocity;
-      sample.acceleration[index][0] = axis_sample.acceleration;
+          static_cast<Scalar>(static_cast<double>(request_.start[index][0]) +
+                              distance * blend.s);
+      sample.velocity[index][0] = static_cast<Scalar>(distance * blend.ds);
+      sample.acceleration[index][0] = static_cast<Scalar>(distance * blend.dds);
     }
-    sample.finished = elapsed_s >= duration_s_;
+    sample.finished = blend.finished;
 
     if (sample.finished) {
       sample.position = request_.goal;
@@ -128,7 +130,6 @@ class JointPlanner {
 
  private:
   JointPlanRequest<DoF> request_;
-  Profile profile_;
   Scalar duration_s_;
   bool valid_;
 };
