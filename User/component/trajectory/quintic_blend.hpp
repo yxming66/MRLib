@@ -12,10 +12,12 @@ struct QuinticBlendSample {
   bool valid = false;
 };
 
-// Rest-to-rest blend. Convert to axis units with q = start + distance * s,
-// v = distance * ds and a = distance * dds. Both endpoint derivatives are zero.
-// Time is in seconds. Zero duration denotes an instantaneous completed segment
-// at t >= 0 and should be used for zero travel.
+//
+// 这是五次 Bernstein 曲线在 p0=p1=p2=0、p3=p4=p5=1 时的退化形式：
+//   s(u)  = 10u^3 - 15u^4 + 6u^5
+//   s'(u) = 30u^2(1-u)^2        // 峰值 1.875 = 15/8
+//   s''(u)= 60u(1-u)(1-2u)      // 峰值 10/sqrt(3) ≈ 5.7735
+// 因此最短时间取速度和加速度两条约束的较大值。
 inline QuinticBlendSample sample_quintic_blend(double elapsed, double duration) {
   QuinticBlendSample sample;
   if (!std::isfinite(elapsed) || !std::isfinite(duration) || duration < 0.0) return sample;

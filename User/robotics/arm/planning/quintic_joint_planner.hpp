@@ -74,7 +74,65 @@ JointPlanSample<DoF> TrackMovingJointTarget(const ArmModel<DoF>& model,
   return sample;
 }
 
-// The axes share one duration. Each new goal preserves the outgoing q, dq and ddq.
+/*
+五次 Bernstein 曲线控制点推导（QuinticJointPlanner 使用）
+============================================================
+归一化时间：u = t/T，0 <= t <= T，0 <= u <= 1。
+
+五次 Bernstein 基函数：
+  B_i^5(u) = C(5,i) * u^i * (1-u)^(5-i),  i = 0..5
+展开后的 6 个基函数：
+  B_0^5 = (1-u)^5
+  B_1^5 = 5u(1-u)^4
+  B_2^5 = 10u^2(1-u)^3
+  B_3^5 = 10u^3(1-u)^2
+  B_4^5 = 5u^4(1-u)
+  B_5^5 = u^5
+
+曲线：
+  q(u) = sum_{i=0..5} p_i * B_i^5(u)
+  q(0) = p_0,  q(1) = p_5
+
+基函数求导（约定 B_{-1}^4 = B_5^4 = 0）：
+  d/du B_i^5(u) = 5 * (B_{i-1}^4(u) - B_i^4(u))
+证明：C(5,i)*i = 5*C(4,i-1)，C(5,i)*(5-i) = 5*C(4,i)。
+所以：
+  q'(u)  = 5 * sum_{i=0..4} (p_{i+1}-p_i) * B_i^4(u)
+  q''(u) = 20 * sum_{i=0..3} (p_{i+2}-2p_{i+1}+p_i) * B_i^3(u)
+换成实际时间 t（u=t/T）：
+  qdot(t)  = sum_{i=0..4} d_i * B_i^4(u),
+             d_i = 5*(p_{i+1}-p_i)/T
+  qddot(t) = sum_{i=0..3} e_i * B_i^3(u),
+             e_i = 20*(p_{i+2}-2p_{i+1}+p_i)/T^2
+d_i、e_i 就是 Derivative() 得到的速度/加速度控制点。
+
+当前 QuinticJointPlanner 的边界条件（终点静止）：
+  q(0)=q0, qdot(0)=v0, qddot(0)=a0
+  q(T)=q1, qdot(T)=0,  qddot(T)=0
+由 q(0)=p0 得 p0=q0。
+由 qdot(0)=5/T*(p1-p0)=v0 得 p1=q0+v0*T/5。
+由 qddot(0)=20/T^2*(p2-2p1+p0)=a0 得
+  p2=2*p1-p0+a0*T^2/20
+    =q0+2*v0*T/5+a0*T^2/20。
+由 q(T)=p5=q1。
+由 qdot(T)=5/T*(p5-p4)=0 得 p4=p5。
+由 qddot(T)=20/T^2*(p5-2p4+p3)=0 且 p4=p5 得 p3=p5。
+因此当前代码构造：
+  p0=q0
+  p1=q0+v0*T/5
+  p2=q0+2*v0*T/5+a0*T^2/20
+  p3=p4=p5=q1
+（若终点速度 v1、加速度 a1 非零，则
+  p4=q1-v1*T/5，p3=q1-2*v1*T/5+a1*T^2/20。）
+
+代码对应关系：
+  - TryConfigure()：由上式构造 6 个控制点，并检查位置/速度/加速度限幅。
+  - Derivative()：对控制点做差分，得到速度/加速度控制点。
+  - Evaluate()：de Casteljau 求 Bernstein 多项式在 u 处的值。
+  - Within()：利用 Bernstein 凸包检查；必要时细分控制点。
+  - Advance()：累加 elapsed，u=elapsed/T，求当前 q、qdot、qddot。
+*/
+
 template <int DoF>
 class QuinticJointPlanner {
  public:
