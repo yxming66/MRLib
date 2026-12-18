@@ -189,20 +189,6 @@ class Solver {
     }
   }
 
-  Angles WristMiddleAngles(const Vec3& a, const Vec3& b, const Vec3& c,
-                           const Vec3& target_axis) const {
-    const Vec3 radial = perpendicular(c, b);
-    const Scalar cosine = dot(a, radial);
-    const Scalar sine = dot(a, cross(b, radial));
-    if (std::abs(dot(a, b)) > kAxisTolerance || std::abs(dot(c, b)) > kAxisTolerance) {
-      return SolveTrig(cosine, sine, dot(a, target_axis - (c - radial)), seed_(4, 0));
-    }
-    // Near wrist alignment, acos(dot) loses the small angle in float.
-    const Scalar phase = std::atan2(sine, cosine);
-    const Scalar offset = std::atan2(cross(a, target_axis).norm(), dot(a, target_axis));
-    return {{phase + offset, phase - offset}, 2};
-  }
-
   void SolveWrist(JointVector<6> q) {
     Transform prefix = model_.BaseTransform();
     for (int i = 0; i < 3; ++i) {
@@ -210,16 +196,29 @@ class Solver {
       prefix = prefix * joint.parent_to_joint * kinematics::internal::MakeJointMotion(joint, q(i, 0));
     }
     /*
-    Rdesired=Rtarget*(Rarm*Rhome_end)T=Ra(q4)*Rb(q5)*Rc(q6)≡Ra(q4)*Rb(q5)-----(1)
-    target_axis=Rdesired*c-----(2)
-    令Ra(q4)*Rb(q5)*c=target_axis 由于J4 绕 a 旋转，不会改变任何向量在 a 方向上的投影。
-    =>a*Ra(q4)*Rb(q5)=a*Rb(q5)=target_axis-----(3)
-    由rodrigues，Rb(q5)*c = c*cos(q5) + (b×c)*sin(q5) + b*(b·c)*(1−cos(q5))----(4)
-    由(1),(2),(3),(4)得：
+    Rdesired = Rtarget*(Rarm*Rhome_end)^T = Ra(q4)*Rb(q5)*Rc(q6)-----(1)
+    target_axis = Rdesired*c-----(2)
+    令 Ra(q4)*Rb(q5)*c = target_axis。J4 绕 a 旋转不改变向量在 a 方向上的投影：
+      a·[Ra(q4)*Rb(q5)*c] = a·Rb(q5)*c = a·target_axis-----(3)
+    由 Rodrigues（b 为单位轴）：
+      Rb(q5)*c = c*cos(q5) + (b×c)*sin(q5) + b*(b·c)*(1−cos(q5))-----(4)
+    由(3),(4)得：
       a·[c*cos(q5) + (b×c)*sin(q5) + b*(b·c)*(1−cos(q5))] = a·target_axis
-      =>cos(q5)*a·c + sin(q5)*a·(b×c) + (1−cos(q5))*a·b*(b·c) = a·target_axis
-      =>cos(q5)*(a·c − a·b*(b·c)) + sin(q5)*a·(b×c) = a·target_axis − a·b*(b·c)
-      得A=a·(c − b*(b·c)), B=a·(b×c), C=a·(target_axis − b*(b·c))
+      => cos(q5)*(a·c) + sin(q5)*a·(b×c)
+         + (1−cos(q5))*(a·b)*(b·c) = a·target_axis
+      => cos(q5)*(a·c − (a·b)*(b·c)) + sin(q5)*a·(b×c)
+         = a·target_axis − (a·b)*(b·c)
+    用 a,b,c 表示的系数为：
+      A = a·c − (a·b)*(b·c)
+      B = a·(b×c)
+      C = a·target_axis − (a·b)*(b·c)
+    令 radial = perpendicular(c, b) = c − b*(b·c)，则：
+      A = a·c − (a·b)*(b·c) = a·(c − b*(b·c)) = a·radial = cosine
+      B = a·(b×c) = a·(b×radial)                 // b×radial = b×c，因 b×b = 0
+      C = a·target_axis − (a·b)*(b·c)
+        = a·(target_axis − b*(b·c))
+        = a·(target_axis − (c − radial))
+    由 A*cos(q5) + B*sin(q5) = C 解出 q5：
     */
     const Rotation arm_rotation = RotationOf(prefix) * RotationOf(geometry_.home.link_frame[2]).transpose();
     const auto& home_axis = geometry_.home.joint_axis_world;
@@ -228,7 +227,34 @@ class Solver {
     const Vec3 c = arm_rotation * home_axis[5];
     const Rotation desired = RotationOf(target_) * (arm_rotation * RotationOf(geometry_.home.end_effector)).transpose();
     const Vec3 target_axis = desired * c;
-    const Angles middle = WristMiddleAngles(a, b, c, target_axis);
+    const Vec3 radial = perpendicular(c, b);
+    const Scalar cosine = dot(a, radial);
+    const Scalar sine = dot(a, cross(b, radial));
+    Angles middle;
+    /* 非正交球形腕 */
+    if (std::abs(dot(a, b)) > kAxisTolerance || std::abs(dot(c, b)) > kAxisTolerance) {
+      middle = SolveTrig(cosine, sine, dot(a, target_axis - (c - radial)), seed_(4, 0));
+    } else {
+      /* 正交球形腕：a·b≈0 且 c·b≈0，因此 radial = perpendicular(c,b) ≈ c。
+         设 φ 为垂直于 b 的平面内从 c 到 a 的夹角，则：a=cosφ·c+sinφ·(b×c)
+           cosine = a·radial = a·c = ||a||*||c||*cosφ = cosφ
+           sine   = a·(b×radial) = (cosφ*c + sinφ*(b×c))·(bxc) = sinφ
+           phase  = atan2(sine, cosine) = φ
+         设 ψ 为 a 与 target_axis 的夹角，则：
+           dot(a, target_axis) = cosψ
+           |a×target_axis| = |sinψ|
+           offset = atan2(|a×target_axis|, a·target_axis) = ψ
+         由 a·Rb(q5)c = a·target_axis，且 a·b≈0、b·c≈0，方程化为：
+           cos(q5 − φ) = cosψ
+         => q5 − φ = ±ψ
+         => q5 = φ ± ψ = phase ± offset
+         得到两个腕部候选解；
+         用 atan2 计算 φ、ψ，避免目标轴接近 a 或 -a 时，
+         acos(dot) 在 cos≈±1 附近丢失小角度精度。 */
+      const Scalar phase = std::atan2(sine, cosine);
+      const Scalar offset = std::atan2(cross(a, target_axis).norm(), dot(a, target_axis));
+      middle = {{phase + offset, phase - offset}, 2};
+    }
 
     for (const Scalar j5 : middle) {
       if (!Fit(4, j5, q)) continue;
@@ -248,13 +274,14 @@ class Solver {
 
   void SolveSingularWrist(const Vec3& a, const Vec3& reference, const Rotation& r5,
                          const Rotation& desired, Scalar sign, JointVector<6> q) {
-    // At wrist singularity only q4 + sign*q6 is observable. Choose the
-    // nearest feasible split for each neighboring equivalent combined angle.
+    /* 奇异点自由度退化，只能求出 q4 + sign*q6。为每个相邻的等效组合角度选择最近的可行分割。 */
     const Scalar combined = angle_about_axis(a, reference, desired * r5.transpose() * reference);
     Scalar low4, high4, low6, high6;
     Bounds(3, 1.0f, low4, high4);
     Bounds(5, sign, low6, high6);
     const Scalar ideal = seed_(3, 0) + sign * seed_(5, 0);
+    /* low4 + low6 ≤ combined + 2π·turn ≤ high4 + high6 
+       => kmin=ceil((low4 + low6 - combined) / 2π), kmax=floor((high4 + high6 - combined) / 2π) */
     const Scalar min_turn = std::ceil((low4 + low6 - combined) / kTwoPi);
     const Scalar max_turn = std::floor((high4 + high6 - combined) / kTwoPi);
     if (min_turn > max_turn) return;
@@ -264,6 +291,9 @@ class Solver {
       const Scalar low = std::max(low4, sum - high6);
       const Scalar high = std::min(high4, sum - low6);
       if (low > high) continue;
+      /* 在q4+sign·q6=sum约束下，选取当(q4-seed4)²+(q6-seed6)²最小时的解。
+        有q6=sum-q4/sign，代入得(q4-seed4)²+(sum-q4/sign-seed6)²
+        对q4求导，令导数为0，得q4=sum+seed4-sign·seed6/2  */
       q(3, 0) = std::clamp((sum + seed_(3, 0) - sign * seed_(5, 0)) * 0.5f, low, high);
       q(5, 0) = sign * (sum - q(3, 0));
       Consider(q);
