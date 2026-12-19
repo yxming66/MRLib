@@ -2,7 +2,7 @@
 #include "bsp/fdcan.h"
 #include "fdcan.h"
 
-/* Include unused FDCAN2 in layout checks: Cube initializes its shared RAM too. */
+/* Include even unused FDCAN2 in layout checks: Cube initializes its shared RAM too. */
 static int ValidateRam(void) {
   FDCAN_HandleTypeDef* all[] = {&hfdcan1, &hfdcan2, &hfdcan3};
   for (unsigned i = 0; i < 3; ++i) {
@@ -41,8 +41,14 @@ int Board_RegisterFdcanEndpoints(void) {
   const BSP_FDCAN_Endpoint_t endpoints[] = {
       {"fdcan1", &hfdcan1, BSP_FDCAN_RX_FIFO0},
       {"fdcan3", &hfdcan3, BSP_FDCAN_RX_FIFO1},
+#if APP_EXAMPLE_ENABLE_GIMBAL
+      {"fdcan2", &hfdcan2, BSP_FDCAN_RX_FIFO0},
+#endif
   };
-  if (BSP_FDCAN_Configure(endpoints, 2) != BSP_OK) return 0;
+  if (BSP_FDCAN_Configure(endpoints, sizeof(endpoints) / sizeof(endpoints[0])) != BSP_OK) return 0;
+#if APP_EXAMPLE_ENABLE_GIMBAL
+  if (!ConfigureFilters(&hfdcan2, FDCAN_RX_FIFO0, 0)) return 0;
+#endif
   return ConfigureFilters(&hfdcan1, FDCAN_RX_FIFO0, 0) &&
          ConfigureFilters(&hfdcan3, FDCAN_RX_FIFO1, 1);
 }

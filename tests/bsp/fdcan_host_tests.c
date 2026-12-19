@@ -106,8 +106,9 @@ HAL_StatusTypeDef HAL_FDCAN_ConfigFilter(FDCAN_HandleTypeDef* h, const FDCAN_Fil
   ++filters; return HAL_OK;
 }
 HAL_StatusTypeDef HAL_FDCAN_ConfigGlobalFilter(FDCAN_HandleTypeDef* h, uint32_t standard, uint32_t extended, uint32_t rs, uint32_t re) {
-  const unsigned i = Index(h); assert(standard == extended && rs == FDCAN_FILTER_REMOTE && re == FDCAN_FILTER_REMOTE);
-  assert(standard == (i ? FDCAN_ACCEPT_IN_RX_FIFO1 : FDCAN_ACCEPT_IN_RX_FIFO0)); ++globals; return HAL_OK;
+  assert(Index(h) != 1 && standard == FDCAN_REJECT && extended == FDCAN_REJECT);
+  assert(rs == FDCAN_REJECT_REMOTE && re == FDCAN_REJECT_REMOTE);
+  ++globals; return HAL_OK;
 }
 static void Setup(void) {
   FDCAN_HandleTypeDef* handles[] = {&hfdcan1, &hfdcan2, &hfdcan3};
@@ -256,7 +257,14 @@ int main(int argc, char** argv) {
   Setup();
   if (argc > 1 && !strcmp(argv[1], "fd")) { TestFdFrames(); return 0; }
   if (argc > 1 && !strcmp(argv[1], "board")) {
-    assert(Board_RegisterFdcanEndpoints() && filters == 6 && globals == 3);
+    assert(!Board_RegisterFdcanEndpoints());  // FDCAN1 has no extended filter in the template.
+    hfdcan1.Init.ExtFiltersNbr = 0;
+    hfdcan2.msgRam.StandardFilterSA = SRAMCAN_BASE;
+    assert(!Board_RegisterFdcanEndpoints());  // Even unused FDCAN2 occupies RAM.
+    hfdcan2.msgRam.StandardFilterSA = SRAMCAN_BASE + 0x400u;
+    assert(Board_RegisterFdcanEndpoints() && filters == 3 && globals == 2);
+    assert(BSP_FDCAN_FindEndpoint("fdcan1") != BSP_FDCAN_ERR);
+    assert(BSP_FDCAN_FindEndpoint("fdcan3") != BSP_FDCAN_ERR);
     assert(!starts[0] && !starts[1] && !starts[2]);
     return 0;
   }

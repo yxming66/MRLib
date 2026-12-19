@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include "component/cmd_center/output_status.hpp"
 
 namespace app {
 // 本板内存消息，不能直接 memcpy 成 CAN/UART 报文；板间协议需要独立编解码。
@@ -40,6 +41,7 @@ struct NucInputSnapshot {
 struct CommandCenterStatus {
   RemoteInput remote{};
   ChassisMode chassis_mode = ChassisMode::kDisabled;
+  cmd::OutputStatus arbitration{};
   CommandSource chassis_source = CommandSource::kNone;
   CommandSafetyReason safety_reason = CommandSafetyReason::kNotInitialized;
   uint32_t updated_ms = 0;
@@ -77,6 +79,7 @@ struct WheelStatus {
   float velocity_rad_s = 0;
   float torque_nm = 0;
   float temperature_c = 0;
+  float linear_velocity_mps = 0;
 };
 struct ChassisStatus {
   CommandCenterStatus command_center{};

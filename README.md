@@ -13,16 +13,22 @@
 | `User/device` | 电机、关节、轮组、传感器与通信设备 |
 | `User/robotics` | 机械臂、底盘与旋转/变换数学算法 |
 | `User/module` | 面向机器人功能的组合模块与适配层 |
-| `User/task` | 项目任务边界说明；旧整机任务已移除 |
+| `User/task` | CMSIS-RTOS2 周期任务、心跳、超期和故障记录 |
 | `docs` | 来源记录、开发与验证说明 |
 
 依赖方向应尽量保持：任务 → 模块 → 设备/算法 → 通用组件；底层 BSP 提供硬件接口。通用算法不要反向依赖任务、HAL 或具体电机。
+
+## 架构与调试入口
+
+- [架构方向与七阶段实施记录](docs/ARCHITECTURE_DIRECTION.md)：分层、命令归属、机构降级、总线所有权和验收边界。
+- [独立主机示例](examples/host_project/app/main.cpp)：只依赖公开 CMake 目标，运行姿态配置、运动学和一阶系统阶跃试验。
+- [响应分析与 MRLink 调参](examples/control_bench/README.md)：采样、监控、参数校验、周期切换和回执。
 
 ## 设计目标
 
 优先保证库易读、易组合、易维护。User 提供完整的普通 C/C++ 接口，项目通过 board、app、参数文件和任务代码完成装配；CMake 自动传递所选能力的编译依赖。不需要勾选复制源文件，也不要求 Python、YAML 或生成器。
 
-module 保留统一接口：底盘注册时选择 robotics 模型并直接绑定电机，轮半径与运动学参数由 chassis 持有；机械臂使用编译期固定的 Arm<N>；云台使用固定 yaw/pitch 双轴接口并选择 robotics 几何模型。项目静态持有电机/关节，模型与控制存储不使用堆分配。任务、遥控和整机业务归项目所有。
+module 保留统一接口：底盘注册时选择 robotics 模型并直接绑定电机，轮半径与运动学参数由 chassis 持有；机械臂使用固定维度的 ArmModel<N>；两轴和三轴云台共用轴组，姿态状态机由各自的特化类实现。项目静态持有电机/关节，模型与控制存储不使用堆分配。任务、遥控和整机业务归项目所有。
 
 新增模块只维护功能、配置类型、CMake 直接依赖、最小手写示例与适用验证，不需要同步维护生成模板或 Schema。旧 YAML 配置/装配/任务生成与 CLI 已删除。未来自动配置可以在稳定接口上单独实现，不作为库使用前提。详见 [架构与维护工作](docs/ARCHITECTURE.md)。
 
@@ -76,7 +82,7 @@ cmake --build build/cmake-host
 ctest --test-dir build/cmake-host --output-on-failure
 ```
 
-当前已有 37 项主机回归，覆盖 C11/C++17 基础组件、共享 PID 控制律、滤波频率响应、计时、姿态/校准/告警服务、RM/DM/LZ 协议 fake-CAN 路径、机械臂、统一底盘运动学和统一底盘模块（含反馈超时及计时回绕契约），以及真实 BSP 的 FDCAN 登记/失败回滚/FD 帧和 H7 时间源溢出边界。BSP 回归使用 HAL/RTOS 测试替身。STM32 工程可以用 `add_subdirectory()` 引入本库，再通过 `target_link_libraries()` 选择 `mr_robotics_arm`、`mr_robotics_chassis`、`mr_module_chassis` 等 target；应用工程仍保留自己的 HAL、RTOS、启动文件、链接脚本和板级适配。详细说明见 [构建入口](docs/BUILD.md)，新增服务的接入契约见 [基础服务接口](docs/USER_SERVICES.md)。
+本轮默认配置 46 项主机回归，覆盖命令仲裁、机构故障恢复、响应分析与 MRLink 调参、 C11/C++17 基础组件、共享 PID 控制律、滤波频率响应、计时、姿态/校准/告警服务、RM/DM/LZ 协议 fake-CAN 路径、机械臂、统一底盘运动学和统一底盘模块（含反馈超时及计时回绕契约），以及真实 BSP 的 FDCAN 登记/失败回滚/FD 帧和 H7 时间源溢出边界。BSP 回归使用 HAL/RTOS 测试替身。STM32 工程可以用 `add_subdirectory()` 引入本库，再通过 `target_link_libraries()` 选择 `mr_robotics_arm`、`mr_robotics_chassis`、`mr_module_chassis` 等 target；应用工程仍保留自己的 HAL、RTOS、启动文件、链接脚本和板级适配。详细说明见 [构建入口](docs/BUILD.md)，新增服务的接入契约见 [基础服务接口](docs/USER_SERVICES.md)。
 
 库的分层、统一底盘接口和迁移边界见 [架构说明](docs/ARCHITECTURE.md) 与 [统一底盘模块](User/module/chassis/README.md)。
 

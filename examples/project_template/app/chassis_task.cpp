@@ -1,3 +1,4 @@
+#include "board/task_stack.h"
 #include "app/chassis_task.hpp"
 #include "app/cmd_center.hpp"
 #if APP_EXAMPLE_ENABLE_DR16
@@ -71,9 +72,7 @@ class ChassisApplication final {
 
     // 2. 读四轮反馈；无反馈/超时只标记离线，继续观察后续恢复。
     status.online_mask = drive.PollFeedback();
-    const auto motors = drive.Motors();
-    for (std::size_t i = 0; i < motors.size(); ++i) {
-      const auto state = motors[i]->GetState();
+    for (std::size_t i = 0; i < drive.feedback.size(); ++i) {
       const auto& feedback = drive.feedback[i];
       auto& out = status.wheels[i];
       out.feedback_id = app::params::kWheelFeedbackIds[i];
@@ -82,10 +81,10 @@ class ChassisApplication final {
       out.timestamp_ms = feedback.timestamp_ms;
       out.sequence = feedback.sequence;
       out.position_rad = feedback.position_rad;
-      out.velocity_rad_s = state.velocity_rad_s;
-      out.linear_velocity_mps = 0.0f;
-      out.torque_nm = state.torque_nm;
-      out.temperature_c = state.temperature_c;
+      out.velocity_rad_s = feedback.velocity_rad_s;
+      out.linear_velocity_mps = feedback.velocity_rad_s * app::params::kWheelRadiusM;
+      out.torque_nm = feedback.torque_nm;
+      out.temperature_c = feedback.temperature_c;
     }
 
     // 3. 当前只完成任务/命令映射/反馈接入。
@@ -147,7 +146,7 @@ bool CreateChassisTask() {
   static ChassisApplication application;
   static mr::task::PeriodicTask task;
   static StaticTask_t control;
-  alignas(8) static StackType_t stack[params::kChassisStackBytes / sizeof(StackType_t)];
+  static BOARD_TASK_STACK StackType_t stack[params::kChassisStackBytes / sizeof(StackType_t)];
   static_assert(params::kChassisPeriodMs > 0 && params::kChassisPeriodMs <= UINT32_MAX / 1000u);
   static_assert(params::kChassisStackBytes % sizeof(StackType_t) == 0);
   const mr::task::PeriodicTaskConfig config{

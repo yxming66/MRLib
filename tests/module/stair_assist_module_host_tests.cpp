@@ -18,9 +18,11 @@ class FakeAxis final : public AxisDevice {
   }
   int8_t SetVelocity(float value) override { velocity = value; return 0; }
   int8_t UpdateCommand() override { ++update_count; return 0; }
-  int8_t CommitCommand() override { ++commit_count; return 0; }
-  void ClearPendingCommand() override {}
-  int8_t Relax() override { return 0; }
+  int8_t CommitCommand() override { ++commit_count; return commit_result; }
+  void ClearPendingCommand() override { ++cleared; }
+  int8_t Relax() override { ++relaxed; return 0; }
+  int8_t commit_result = 0;
+  unsigned cleared = 0, relaxed = 0;
 
   AxisFeedback feedback{0.0f, 0.0f, 100U, true};
   float position = 0.0f;
@@ -61,6 +63,32 @@ void TestCommandsArePreparedBeforeCommit() {
          "commit each axis once");
 }
 
+void TestFailureAndRecovery() {
+  FakeAxis front, support, left, right;
+  StairAssist module;
+  const Config config{-1, 1, 2, 0, 300, 50, 20, 20};
+  Expect(module.Register(config, {&front, &front, &left, &right}) == Status::kInvalidArgument,
+         "reject shared actuator before registering");
+  Expect(module.Register(config, {&front, &support, &left, &right}) == Status::kOk,
+         "register four distinct devices");
+  Expect(module.Enable() == Status::kOk, "enable");
+  support.feedback.online = false;
+  Expect(module.UpdateFeedback(100) == Status::kStaleFeedback &&
+         module.feedback().health.valid_mask == 13, "collect all measurements on loss");
+  support.feedback.online = true;
+  Expect(module.UpdateFeedback(101) == Status::kOk && module.PrepareOutput() == Status::kInvalidState,
+         "recovery requires a fresh target");
+  Expect(module.SetCommand({0, 1, 1, 1}) == Status::kOk && module.PrepareOutput() == Status::kOk,
+         "stage new command");
+  left.commit_result = -1;
+  Expect(module.CommitOutput() == Status::kDeviceError && module.state() == State::kFault &&
+         module.feedback().health.submitted_mask == 3 && module.feedback().health.fault_mask == 4,
+         "report failed and previously committed axes");
+  Expect(front.relaxed && right.cleared && !module.output_pending(), "release all axes on failure");
+  Expect(module.Disable() == Status::kOk && module.Enable() == Status::kOk,
+         "allow explicit recovery after release");
+}
+
 void TestOutOfRangeCommandRejected() {
   FakeAxis front, support, left, right;
   StairAssist module;
@@ -75,6 +103,7 @@ void TestOutOfRangeCommandRejected() {
 
 int main() {
   TestCommandsArePreparedBeforeCommit();
+  TestFailureAndRecovery();
   TestOutOfRangeCommandRejected();
   if (failures) std::printf("%d stair assist module test(s) failed\n", failures);
   return failures ? 1 : 0;

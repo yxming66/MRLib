@@ -5,6 +5,14 @@
 namespace app::shoot {
 
 struct DebugVariables {
+  mr::module::shoot::Status status = mr::module::shoot::Status::kInvalidState;
+  mr::module::ActuatorHealth health{};
+  bool flush_attempted = false;
+  int8_t flush_result = DEVICE_ERR;
+  uint32_t heartbeat = 0;
+  bool fault = false;
+  bool stop_attempted = false;
+  int8_t stop_flush_result = DEVICE_ERR;  // 故障后的零帧发送结果，保留原周期的 flush_result。
   mr::module::shoot::Mode mode = mr::module::shoot::Mode::kSafe;
   bool ready = false;
   bool fire = false;

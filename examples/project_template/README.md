@@ -25,7 +25,14 @@
 | app/app_init.cpp/.h | 初始化线程入口与创建业务任务 | 本板要启动的任务 |
 | cmake/mr_sources.cmake | 显式源码和库 target 清单 | 相对库路径、选用的外设和功能 |
 
-每个板子分别拥有 board、app、Cube 工程和构建目标，公共库在机器人仓库 libraries 中保留一份。只复制需要的文件；UART/GPIO/SPI/PWM 是独立可选项。各任务源文件在包含 app/robot_config.hpp 前定义自己的 MRLIB_APP_*_TASK 宏；mr_sources.cmake 也会根据所选任务把宏传给整个固件目标。这样集中配置头会启用当前项目实际使用的任务参数段。独立复制某个任务文件时，源文件中的默认宏也能启用它自己的参数段。新增任务参数时，把参数放入 robot_config.hpp 的对应宏区，不要散落在任务实现中。
+每块板拥有自己的 app、board、Cube 工程和构建目标。`cmake/mr_sources.cmake` 是本例唯一的源码选择清单；在 CMake 配置时设置下列开关，源码、宏和启动入口随之改变。`robot_config.hpp` 只负责对应功能的参数。全部关闭时会运行命令仲裁和四轮反馈观察，不发送底盘控制帧。
+
+| 开关（默认 OFF） | 硬件 | 启用后仍需项目提供 |
+| --- | --- | --- |
+| `MR_EXAMPLE_ENABLE_DR16` | UART5 RX DMA | 遥控信号，按本车定义授权与拨杆映射 |
+| `MR_EXAMPLE_ENABLE_IMU` | SPI2、GPIO/EXTI、DMA | 安装旋转、偏置校准、传感器就绪中断 |
+| `MR_EXAMPLE_ENABLE_GIMBAL` | FDCAN2 FIFO0，两台 DM4310 | 带时间戳的命令与底座航向，见[接入说明](app/gimbal_task.md) |
+| `MR_EXAMPLE_ENABLE_SHOOT` | FDCAN3 FIFO1，独立 RM 总线 | `SubmitCommand` 授权及对应反馈，见[接入说明](app/shoot.md) |
 
 ## 复制与构建接入
 
@@ -37,7 +44,7 @@ robot_project/
   firmware/chassis_board/
     Core/ Drivers/ Middlewares/     # Cube 生成
     app/                           # 复制本例 app
-    board/                         # 复制时基、FDCAN、bindings；其他按需
+    board/                         # 复制本例 board，按开关编译
     cmake/mr_sources.cmake          # 复制本例 cmake 文件
     CMakeLists.txt
 ```
@@ -52,7 +59,9 @@ include(cmake/mr_sources.cmake)
 
 ## main.c 需要添加的内容
 
-在 USER CODE Includes 中引入 board/time_source.h、board/fdcan_endpoints.h。可选外设也引入对应 board/*_endpoints.h。
+把 [board/memory.ld.inc](board/memory.ld.inc) 内容放入主链接脚本的 `SECTIONS` 内，替换已有同名段，勿重复定义。要求 `MEMORY` 有本板的 RAM_D1 和 RAM_D2。`.mr_task_stack` 只放由 RTOS 初始化的裸栈数组；`.dma_buffer` 只放 DMA 暂存区。两者均为 NOLOAD，不可放依赖启动初始化的对象。本例的 DMA 策略只接受 D-Cache 关闭且位于 D2 的缓冲区；板上开启缓存时须按 MPU/缓存策略替换 `board/dma_policy.c`。检查 `.map`，两个 32 字节 DMA 缓冲区应位于 `0x30000000..0x30007fff`，不应落在 DTCM。
+
+在 USER CODE Includes 中引入 `board/time_source.h`、`board/endpoints.h`。
 
 在 SystemClock_Config 与 SystemPower_Config 之后、使用库计时之前（本例 USER CODE SysInit）：
 
@@ -63,15 +72,10 @@ if (!Board_TimeInit()) Error_Handler();
 在全部 MX_*_Init 完成后、osKernelInitialize 之前（USER CODE 2）：
 
 ```c
-if (!Board_RegisterFdcanEndpoints()) Error_Handler();
-// 选用哪个外设，才编译对应文件并取消对应调用注释：
-// if (!Board_RegisterUartEndpoints()) Error_Handler();
-// if (!Board_RegisterGpioEndpoints()) Error_Handler();
-// if (!Board_RegisterSpiEndpoints()) Error_Handler();
-// if (!Board_RegisterPwmEndpoints()) Error_Handler();
+if (!Board_RegisterEndpoints()) Error_Handler();
 ```
 
-使用 DR16 时还要在此处登记 UART 端点，并在 Cube 初始化完成后安装已验证的 DMA 内存/Cache 策略；具体接入步骤见 [DR16 遥控器任务](app/remote_control_task.md)。
+该入口统一登记 CAN 和已选外设、安装 DMA 策略。不要再单独重复登记。端点配置和内存布局必须先通过检查。默认 FDCAN1 接收标准帧、FDCAN3 接收标准/扩展帧，云台开启时再登记 FDCAN2 标准帧。三路都要核对 Cube 的共享 RAM 区间。
 
 在现有 HAL_TIM_PeriodElapsedCallback 的 USER CODE Callback 0 加入：
 
@@ -89,7 +93,7 @@ Board_TimeOnUpdate(htim);
 if (!App_CreateInitTask()) Error_Handler();
 ```
 
-执行顺序：main 完成 HAL/时基/端点登记 → osKernelInitialize → MX_FREERTOS_Init 创建 Task_Init → osKernelStart → BSP_FDCAN_Init → 可选启动 DR16 和 IMU 任务 → 创建 Task_Chassis → 初始化线程退出 → 底盘任务初始化 CmdCenter，每 1 ms 仲裁输入、读取反馈和保存状态快照。
+`Task_Init` 在调度器启动后调用一次 `BSP_FDCAN_Init`，分别创建已选任务。`g_app.created_mask`、`failed_mask` 和 `blocked_mask` 区分创建成功、创建失败和依赖缺失，位定义见 `app_init.h`。CAN 初始化失败时遥控和 IMU 仍会尝试创建。创建成功后再看各任务的心跳、有效性和设备状态，不能仅凭 `APP_TASKS_CREATED` 判断已经闭环。
 
 App_CreateInitTask 只调用一次；BSP_FDCAN_Init 必须等 RTOS 正在运行后调用。其他设备的回调和收发启动放在初始化线程或其所属任务中，启动后不要重新登记端点。
 
@@ -117,7 +121,7 @@ SPI：本例只登记 SPI2，支持 8 位主机、双线、无 CRC。一个总�
 
 PWM：显式 SetComp/SetPulseUs 后才 Start。共享定时器的多个通道使用相同频率，本例全部禁止独立改频，避免影响其他通道；专用定时器才可在登记表允许 SetFreq。
 
-每次调用都检查 BSP_OK/错误返回值。UART/SPI 要同时编译 User/bsp/dma.c，即使先只用中断模式。H7 使用 DMA 前还必须由 board 安装 BSP_DMA_Configure 的校验/缓存同步钩子；没有钩子会拒绝 DMA。钩子须确认 DMA 可访问内存（不能直接使用 DTCM）、对齐和 D-cache 一致性，见 User/bsp/dma.h 的契约。本例未提供通用 DMA 内存策略，首次接入可先使用中断模式。
+每次调用都检查 BSP_OK/错误返回值。UART/SPI 要同时编译 User/bsp/dma.c，即使先只用中断模式。H7 使用 DMA 前还必须由 board 安装 BSP_DMA_Configure 的校验/缓存同步钩子；没有钩子会拒绝 DMA。钩子须确认 DMA 可访问内存（不能直接使用 DTCM）、对齐和 D-cache 一致性，见 User/bsp/dma.h 的契约。本例策略仅适用于上述 H723 内存布局。
 
 ## DR16 遥控器任务
 
@@ -155,8 +159,7 @@ chassis_task.cpp 使用 ChassisApplication::Init/Step/Fault；CreateChassisTask 
 
 ## Yaw-pit 云台任务
 
-`app/gimbal_task.cpp` 是基础双轴 yaw-pit 示例，不含折叠等机构特有流程。复制到需要云台的板级 app 后，在本板 `Task_Init` 中创建静态 Gimbal/GimbalTask，配置两个执行器并实现 `GimbalTaskIo` 回调；该板 CMake 再加入 `app/gimbal_task.cpp`，并链接 `mr::module_gimbal` 和对应关节/电机目标。IMU 世界 yaw 用于底盘旋转补偿，pitch 目标使用速率限制。折叠等额外需求由具体项目 app 自行实现。
-
+`MR_EXAMPLE_ENABLE_GIMBAL=ON` 同时加入 `gimbal_assembly.cpp` 和 `gimbal_task.cpp`，链接 `mr::module_gimbal`。见[双轴示例](app/gimbal_task.md)。
 
 ## 射击任务
 

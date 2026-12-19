@@ -1,3 +1,4 @@
+#include "board/task_stack.h"
 #ifndef MRLIB_APP_IMU_TASK
 #define MRLIB_APP_IMU_TASK 1
 #endif
@@ -70,30 +71,19 @@ void TaskImu(void*) {
   }
 
   // 2. 姿态解算：首帧用传感器标称频率，之后用帧间实测时间差。
-  // attitude::Estimator estimator;
-  // attitude::Config ahrs_config{};
-  // ahrs_config.algorithm = attitude::Algorithm::kMadgwick;
-  // ahrs_config.sample_freq_hz = BMI088_GetUpdateFreq(&sensor);
-  // // 零偏由应用扣除；保留估计器自身的零偏为 0。
-  // if (estimator.Configure(ahrs_config) != attitude::Status::kOk) {
-  //   StoreReading(reading);
-  //   osThreadExit();
-  //   return;
-  // }
-  // reading.estimator_configured = true;
-  // StoreReading(reading);
-attitude::Estimator estimator;
-attitude::Config estimator_config{};
-estimator_config.algorithm = attitude::Algorithm::kQuaternionEkf;
-estimator_config.sample_freq_hz = BMI088_GetUpdateFreq(&sensor);
-
-if (estimator.Configure(estimator_config) != attitude::Status::kOk) {
+  static attitude::Estimator estimator;  // 矩阵存储独立于任务栈，本任务独占。
+  attitude::Config estimator_config{};
+  estimator_config.algorithm = params::imu::kAlgorithm;
+  estimator_config.input_source = attitude::InputSource::kBmi088;
+  estimator_config.sample_freq_hz = BMI088_GetUpdateFreq(&sensor);
+  if (estimator.Configure(estimator_config) != attitude::Status::kOk) {
+    StoreReading(reading);
+    osThreadExit();
+    return;
+  }
+  reading.estimator_configured = true;
   StoreReading(reading);
-  osThreadExit();
-  return;
-}
-reading.estimator_configured = true;
-StoreReading(reading);
+
   // 3. 校准：只累加连续静止的有效帧，完成后才替换正在使用的偏置。
   GyroBiasCalibration calibration;
   uint32_t calibration_started_ms = 0;
@@ -135,6 +125,7 @@ StoreReading(reading);
 
     auto& sample = reading.sample;
     sample.timestamp_us = BSP_TIME_Get_us();
+    sample.source = MrImuSource_kBmi088;
     sample.acceleration_mps2 = {sensor.accl.x * app::params::imu::kGravityMps2,
                                 sensor.accl.y * app::params::imu::kGravityMps2,
                                 sensor.accl.z * app::params::imu::kGravityMps2};
@@ -176,10 +167,10 @@ bool CreateTaskImpl() {
   constexpr auto stack_bytes = app::params::imu::kStackBytes;
   static_assert(stack_bytes % sizeof(StackType_t) == 0);
   static StaticTask_t control;
-  alignas(8) static StackType_t stack[stack_bytes / sizeof(StackType_t)];
+  static BOARD_TASK_STACK StackType_t stack[stack_bytes / sizeof(StackType_t)];
   static osThreadId_t thread = nullptr;
-  // Cube 在 osKernelInitialize 之后、osKernelStart 之前调用。
-  if (thread || osKernelGetState() != osKernelReady) return false;
+  const auto kernel = osKernelGetState();
+  if (thread || (kernel != osKernelReady && kernel != osKernelRunning)) return false;
   osThreadAttr_t attributes{};
   attributes.name = "Task_Imu";
   attributes.priority = osPriorityNormal;

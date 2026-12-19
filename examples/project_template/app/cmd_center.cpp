@@ -137,8 +137,6 @@ struct BuildManualChassis {
     out.input_fresh = true;
     out.enabled = true;
     out.received_ms = ctx.now_ms();
-    out.source_received_ms = remote.updated_ms;
-    out.source = CommandSource::kDr16;
     out.vx_mps = ApplyDeadzone(remote.right_y) * params::kRemoteMaxVxMps;
     out.vy_mps = -ApplyDeadzone(remote.right_x) * params::kRemoteMaxVyMps;
     if (state.status.chassis_mode == ChassisMode::kManual) {
@@ -167,8 +165,6 @@ struct BuildAutoChassis {
     out.enabled = true;
     out.input_fresh = true;
     out.received_ms = ctx.now_ms();
-    out.source_received_ms = nuc.received_ms;
-    out.source = CommandSource::kNuc;
     // NUC 当前仅控制底盘平面速度，不授权上台阶机构。
     return true;
   }
@@ -219,8 +215,10 @@ class CommandCenterService final {
         .arbitrate(cmd::HighestPriority{cmd::TieBreak::RejectConflict})
         .routes(
             cmd::from<Dr16Input, BuildManualChassis>()
+                .id(static_cast<uint32_t>(CommandSource::kDr16))
                 .when<AllowManualChassis>().priority(cmd::Priority::Manual),
             cmd::from<NucInput, BuildAutoChassis>()
+                .id(static_cast<uint32_t>(CommandSource::kNuc))
                 .when<AllowAutoChassis>().priority(cmd::Priority::Auto));
     configured_ = true;
     state_.status.overflowed = center_.overflowed();
@@ -240,7 +238,12 @@ class CommandCenterService final {
     }
     // 7.4 更新全部输入、执行安全检查和路由仲裁，再交给 Sink。
     center_.tick(now_ms).publish();
-    status.publish_ok = center_.last_publish_ok();
+    status.arbitration = *center_.output_status(0);
+    status.publish_ok = status.arbitration.publish_ok;
+    if (status.publish_ok && status.arbitration.decision == cmd::Decision::Selected) {
+      state_.command.source = static_cast<CommandSource>(status.arbitration.route_id);
+      state_.command.source_received_ms = status.arbitration.source_received_ms;
+    }
     status.overflowed = center_.overflowed();
     if (!status.publish_ok || status.overflowed) {
       state_.command = {};

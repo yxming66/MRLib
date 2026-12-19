@@ -20,10 +20,26 @@ include("${CMAKE_CURRENT_LIST_DIR}/cmake/MrTargets.cmake")
 
 if(MRLIB_BUILD_HOST_TESTS)
     enable_testing()
+    add_subdirectory(examples/project_template/tests)
+    function(mr_component_regression name)
+        add_executable(${name} tests/component/${name}.cpp)
+        target_link_libraries(${name} PRIVATE mr::component_math ${ARGN})
+        target_compile_options(${name} PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG -fno-exceptions -fno-rtti)
+        add_test(NAME ${name} COMMAND ${name})
+    endfunction()
+    mr_component_regression(cmd_center_host_tests)
+    mr_component_regression(system_analysis_host_tests mr::component_system_analysis)
+    find_package(Threads REQUIRED)
+    mr_component_regression(monitor_host_tests mr::component_monitor Threads::Threads)
+    set_tests_properties(monitor_host_tests PROPERTIES TIMEOUT 15)
+    mr_component_regression(parameter_host_tests mr::component_parameter)
+    mr_component_regression(control_bench_host_tests mr::component_monitor mr::component_parameter
+        mr::component_mrlink mr::component_controller)
+    target_include_directories(control_bench_host_tests PRIVATE examples/control_bench)
 
     add_executable(mr_fdcan_host_tests tests/bsp/fdcan_host_tests.c User/bsp/fdcan.c
-        examples/h7_integration/board/fdcan_endpoints.c)
-    target_include_directories(mr_fdcan_host_tests BEFORE PRIVATE tests/stubs/fdcan User)
+        examples/project_template/board/fdcan_endpoints.c)
+    target_include_directories(mr_fdcan_host_tests BEFORE PRIVATE tests/stubs/fdcan User examples/project_template)
     target_compile_features(mr_fdcan_host_tests PRIVATE c_std_11)
     target_compile_options(mr_fdcan_host_tests PRIVATE -Wall -Wextra -Wpedantic -pedantic-errors -Werror -UNDEBUG)
     add_test(NAME mr_fdcan_host_tests COMMAND mr_fdcan_host_tests)
@@ -32,8 +48,8 @@ if(MRLIB_BUILD_HOST_TESTS)
     add_test(NAME mr_fdcan_fd_host_tests COMMAND mr_fdcan_host_tests fd)
 
     add_executable(mr_h7_time_source_host_tests tests/bsp/h7_time_source_host_tests.c
-        examples/h7_integration/board/time_source.c)
-    target_include_directories(mr_h7_time_source_host_tests BEFORE PRIVATE tests/stubs/time User)
+        examples/project_template/board/time_source.c)
+    target_include_directories(mr_h7_time_source_host_tests BEFORE PRIVATE tests/stubs/time User examples/project_template)
     target_compile_features(mr_h7_time_source_host_tests PRIVATE c_std_11)
     target_compile_options(mr_h7_time_source_host_tests PRIVATE -Wall -Wextra -Wpedantic -pedantic-errors -Werror -UNDEBUG)
     add_test(NAME mr_h7_time_source_host_tests COMMAND mr_h7_time_source_host_tests)
@@ -56,6 +72,13 @@ if(MRLIB_BUILD_HOST_TESTS)
     target_compile_options(mr_periodic_task_host_tests PRIVATE
         -Wall -Wextra -Wpedantic -pedantic-errors -UNDEBUG)
     add_test(NAME mr_periodic_task_host_tests COMMAND mr_periodic_task_host_tests)
+
+    add_executable(mr_gimbal_task_host_tests tests/task/gimbal_task_host_tests.cpp
+        examples/project_template/app/gimbal_task.cpp)
+    target_include_directories(mr_gimbal_task_host_tests BEFORE PRIVATE tests/stubs/task examples/project_template)
+    target_link_libraries(mr_gimbal_task_host_tests PRIVATE mr::module_gimbal)
+    target_compile_options(mr_gimbal_task_host_tests PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG -fno-exceptions -fno-rtti)
+    add_test(NAME mr_gimbal_task_host_tests COMMAND mr_gimbal_task_host_tests)
 
     add_executable(mr_gimbal_module_host_tests tests/module/gimbal_module_host_tests.cpp)
     target_link_libraries(mr_gimbal_module_host_tests PRIVATE mr_module_gimbal)
@@ -80,7 +103,7 @@ if(MRLIB_BUILD_HOST_TESTS)
         mr_device_motor_controller mr_device_soft_limit_learning)
     add_executable(mr_motor_units_host_tests tests/device/motor_units_host_tests.cpp)
     target_include_directories(mr_motor_units_host_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/tests"
-        "${CMAKE_CURRENT_LIST_DIR}/examples/device_execution/app")
+        "${CMAKE_CURRENT_LIST_DIR}/examples/project_template")
     target_link_libraries(mr_motor_units_host_tests PRIVATE mr_device_motor mr_module_chassis)
     foreach(_mr_test IN ITEMS mr_controller_learning_host_tests mr_motor_units_host_tests)
         set_target_properties(${_mr_test} PROPERTIES

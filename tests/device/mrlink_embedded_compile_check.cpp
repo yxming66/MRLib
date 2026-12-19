@@ -2,7 +2,7 @@
 #include "../../examples/mrlink/board/uart_link.hpp"
 #include "bsp/adapters/mrlink.hpp"
 #include "device/bmi088.h"
-#include "../../examples/h7_integration/board/bindings.hpp"
+#include "../../examples/project_template/board/bindings.hpp"
 static_assert(alignof(MrLink_Channel_t) >= 32);
 static_assert(sizeof(MrLink_Channel_t) % 32 == 0);
 static_assert(offsetof(MrLink_UartBackend_t, tx_buf) % 32 == 0);
@@ -17,9 +17,9 @@ bool CompilePublicApi(board::ChannelAndLink& assembly) {
 int8_t CompileBmi088Api(BMI088_t& imu, const BMI088_Cali_t& calibration) {
   const BMI088_Config_t config{
       BSP_SPI_FindEndpoint(board::bindings::kImuSpi),
-      BSP_GPIO_FindEndpoint(board::bindings::kImuAcclCs),
-      BSP_GPIO_FindEndpoint(board::bindings::kImuGyroCs),
-      BSP_GPIO_FindEndpoint(board::bindings::kImuAcclInt),
-      BSP_GPIO_FindEndpoint(board::bindings::kImuGyroInt)};
+      BSP_GPIO_FindEndpoint(board::bindings::kAccelCs),
+      BSP_GPIO_FindEndpoint(board::bindings::kGyroCs),
+      BSP_GPIO_FindEndpoint(board::bindings::kAccelInt),
+      BSP_GPIO_FindEndpoint(board::bindings::kGyroInt)};
   return BMI088_Init(&imu, &calibration, &config);
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "device/motor/core/motor_state.hpp"
+#include "device/device.h"
 
 namespace mr::motor {
 
@@ -13,6 +14,8 @@ class IMotor {
   virtual int8_t Register() = 0;
   virtual int8_t Enable() = 0;
   virtual int8_t Update() = 0;
+  // 仅在项目明确允许的非控制/恢复阶段调用。可主动请求反馈的协议自行限频，绝不使能。
+  virtual int8_t ProbeFeedback() { return DEVICE_ERR_UNSUPPORTED; }
   virtual int8_t Relax() = 0;
   virtual int8_t SetZero() = 0;
   virtual int8_t CommitCommand() = 0;

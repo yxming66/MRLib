@@ -1,5 +1,9 @@
+#include "board/task_stack.h"
 #include "app/app_init.h"
 #include "app/chassis_task.hpp"
+#if APP_EXAMPLE_ENABLE_GIMBAL
+#include "app/gimbal_task.hpp"
+#endif
 #if APP_EXAMPLE_ENABLE_IMU
 #include "app/imu_task.hpp"
 #endif
@@ -15,56 +19,47 @@
 #include "task.h"
 #include "cmsis_os2.h"
 
-volatile App_Diagnostics g_app{APP_NOT_STARTED, BSP_ERR, BSP_ERR};
+volatile App_Diagnostics g_app{APP_NOT_STARTED, BSP_ERR, BSP_ERR, 0, 0, 0};
 
 namespace {
-// 熟悉的初始化线程：先公共资源，后业务任务，完成后退出。
-void Task_Init(void* argument) {
-  (void)argument;
+void Record(uint8_t bit, bool created, App_State error) {
+  if (created) g_app.created_mask |= bit;
+  else {
+    g_app.failed_mask |= bit;
+    if (g_app.state == APP_INITIALIZING) g_app.state = error;
+  }
+}
+
+void Task_Init(void*) {
   g_app.state = APP_INITIALIZING;
-  g_app.can_init_result = BSP_FDCAN_Init();  // 调度器已运行；全板只调用这里一次。
-  if (g_app.can_init_result != BSP_OK) {
-    g_app.state = APP_CAN_INIT_FAILED;
-    osThreadExit();
-    return;
-  }
+  g_app.can_init_result = BSP_FDCAN_Init();
+  const bool can_ready = g_app.can_init_result == BSP_OK;
+  if (!can_ready) g_app.state = APP_CAN_INIT_FAILED;
 #if APP_EXAMPLE_ENABLE_DR16
-  if (!app::RemoteControlTask::Instance().Start(
-          BSP_UART_FindEndpoint(board::bindings::kRemoteUart))) {
-    g_app.state = APP_REMOTE_TASK_CREATE_FAILED;
-    osThreadExit();
-    return;
-  }
+  Record(APP_REMOTE, app::RemoteControlTask::Instance().Start(
+      BSP_UART_FindEndpoint(board::bindings::kRemoteUart)), APP_REMOTE_TASK_CREATE_FAILED);
 #endif
 #if APP_EXAMPLE_ENABLE_IMU
-  if (!app::imu::CreateTask()) {
-    g_app.state = APP_IMU_TASK_CREATE_FAILED;
-    osThreadExit();
-    return;
-  }
+  Record(APP_IMU, app::imu::CreateTask(), APP_IMU_TASK_CREATE_FAILED);
+#endif
+  if (can_ready) Record(APP_CHASSIS, app::CreateChassisTask(), APP_CHASSIS_TASK_CREATE_FAILED);
+  else g_app.blocked_mask |= APP_CHASSIS;
+#if APP_EXAMPLE_ENABLE_GIMBAL
+  if (can_ready) Record(APP_GIMBAL, app::CreateGimbalTask(), APP_GIMBAL_TASK_CREATE_FAILED);
+  else g_app.blocked_mask |= APP_GIMBAL;
 #endif
 #if APP_EXAMPLE_ENABLE_SHOOT
-  if (!app::shoot::CreateShootTask()) {
-    g_app.state = APP_SHOOT_TASK_CREATE_FAILED;
-    osThreadExit();
-    return;
-  }
+  if (can_ready) Record(APP_SHOOT, app::shoot::CreateShootTask(), APP_SHOOT_TASK_CREATE_FAILED);
+  else g_app.blocked_mask |= APP_SHOOT;
 #endif
-  if (!app::CreateChassisTask()) {
-    g_app.state = APP_CHASSIS_TASK_CREATE_FAILED;
-    osThreadExit();
-    return;
-  }
-  // 接入 NUC 时在这里创建接收任务，并向 CmdCenter 绑定快照读取回调。
-  // Task_Init 优先级高于底盘任务，下面的状态先写好，再退出。
-  g_app.state = APP_TASKS_CREATED;
+  if (g_app.state == APP_INITIALIZING) g_app.state = APP_TASKS_CREATED;
   osThreadExit();
 }
 }  // namespace
 
 extern "C" int App_CreateInitTask(void) {
   static StaticTask_t control;
-  alignas(8) static StackType_t stack[2048 / sizeof(StackType_t)];
+  static BOARD_TASK_STACK StackType_t stack[2048 / sizeof(StackType_t)];
   static osThreadId_t thread = nullptr;
   if (thread || osKernelGetState() != osKernelReady) return 0;
   osThreadAttr_t attributes{};

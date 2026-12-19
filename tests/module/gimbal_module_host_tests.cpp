@@ -12,6 +12,9 @@ bool Near(float a, float b) { return std::fabs(a - b) < 1.0e-5f; }
 struct FakeActuator final : mr::motor::IMotor {
   int8_t register_result = DEVICE_OK, enable_result = DEVICE_OK;
   int8_t update_result = DEVICE_OK, set_result = DEVICE_OK, commit_result = DEVICE_OK;
+  int8_t relax_result = DEVICE_OK;
+  int probes = 0;
+  int8_t ProbeFeedback() override { ++probes; return DEVICE_OK; }
   int registered = 0, enabled = 0, relaxed = 0, commits = 0, writes = 0;
   bool pending = false;
   mr::motor::MotorState state{};
@@ -24,7 +27,7 @@ struct FakeActuator final : mr::motor::IMotor {
     return enable_result;
   }
   int8_t Update() override { return update_result; }
-  int8_t Relax() override { ++relaxed; pending = false; return DEVICE_OK; }
+  int8_t Relax() override { ++relaxed; pending = false; return relax_result; }
   int8_t SetZero() override { return DEVICE_OK; }
   int8_t CommitCommand() override { ++commits; pending = false; return commit_result; }
   bool HasPendingCommand() const override { return pending; }
@@ -363,12 +366,85 @@ void TestCyclicYaw() {
   assert(Near(pitch.target, 0.75f));
 }
 
+void TestDegradedFeedback() {
+  FakeActuator yaw, p1, p2;
+  YawPitchPitchGimbal g;
+  auto cfg = ThreeConfig(yaw,p1,p2);
+  cfg.continue_on_axis_failure = true;
+  yaw.state.online = p1.state.online = p2.state.online = false;
+  assert(g.Register(cfg) == Status::kOk);
+  assert(g.PollFeedback() == Status::kInvalidFeedback && yaw.probes == 0);
+  assert(g.PollFeedback(true) == Status::kInvalidFeedback && yaw.probes == 1 && yaw.enabled == 0);
+  assert(g.Enable() == Status::kOk);
+  for (int i=0; i<40; ++i) assert(g.Update(0.01f) == Status::kOk);
+  assert(!g.feedback().valid && !g.feedback().health.valid_mask && !g.feedback().health.submitted_mask);
+  assert(g.stage() == YawPitchPitchGimbal::Stage::kInactive);
+  yaw.state.online = p2.state.online = true;
+  p2.state.position_rad = 0.3f;
+  assert(g.SetMode(YawPitchPitchGimbal::Mode::kLowFire) == Status::kOk);
+  assert(g.Update(0.01f) == Status::kOk && g.Update(0.01f) == Status::kOk);
+  assert(g.feedback().health.valid_mask == 5 && g.feedback().health.submitted_mask == 5);
+  assert(g.feedback().health.fault_mask == 2 && Near(p2.target, 0.3f));
+  p1.state.online = true;
+  p1.state.position_rad = 0.3f;
+  assert(g.Update(0.01f) == Status::kOk && g.Update(0.01f) == Status::kOk);
+  assert(g.feedback().valid && g.feedback().health.ready(7));
+  assert(g.stage() == YawPitchPitchGimbal::Stage::kLeveling);
+  for (int i=0; i<6; ++i) assert(g.Update(0.01f) == Status::kOk);
+  p1.state.online = false;
+  assert(g.Update(0.01f) == Status::kOk);
+  p1.state.online = true;
+  for (int i=0; i<6; ++i) assert(g.Update(0.01f) == Status::kOk);
+  assert(g.stage() == YawPitchPitchGimbal::Stage::kLeveling);
+  p1.commit_result = -7;
+  assert(g.Update(0.01f) == Status::kOk);
+  assert(g.feedback().valid && g.feedback().health.submitted_mask == 5);
+  assert(g.feedback().health.fault_mask == 2 && !p1.pending);
+  assert(g.Disable() == Status::kOk);
+  const auto enables = yaw.enabled, probes = yaw.probes;
+  assert(g.Update(0.01f) == Status::kInvalidState && g.PollFeedback() == Status::kOk);
+  assert(yaw.enabled == enables && yaw.probes == probes);
+}
+
+void TestStrictFeedback() {
+  FakeActuator yaw, pitch;
+  YawPitchGimbal gimbal;
+  assert(gimbal.Register(TwoConfig(yaw, pitch)) == Status::kOk);
+  assert(gimbal.Enable() == Status::kOk);
+  pitch.state.protocol_state = mr::motor::MotorProtocolState::Disabled;
+  assert(gimbal.Update(0.002f) == Status::kOk);
+  assert(yaw.probes == 1 && pitch.probes == 1 && !yaw.writes && !pitch.writes);
+  assert(gimbal.feedback().health.enabled_mask == 1 && !gimbal.feedback().health.fault_mask);
+  assert(gimbal.Update(0.002f) == Status::kOk && gimbal.feedback().health.submitted_mask == 3);
+  yaw.state.online = false;
+  pitch.state.position_rad = 0.2f;
+  assert(gimbal.Update(0.002f) == Status::kInvalidFeedback);
+  assert(gimbal.feedback().health.fault_mask == 1 && gimbal.feedback().health.valid_mask == 2);
+  assert(Near(gimbal.feedback().angles[1], 0.2f) && !gimbal.feedback().health.enabled_mask);
+  assert(yaw.relaxed == 1 && pitch.relaxed == 1 && yaw.probes == 1 && pitch.probes == 1);
+  assert(gimbal.Disable() == Status::kOk && yaw.relaxed == 1 && pitch.relaxed == 1);
+  yaw.state.online = true;
+  assert(gimbal.Enable() == Status::kOk);
+  yaw.relax_result = DEVICE_ERR;
+  assert(gimbal.Disable() == Status::kDeviceError && gimbal.lifecycle() == Lifecycle::kFault);
+  yaw.relax_result = DEVICE_OK;
+  assert(gimbal.Disable() == Status::kOk && yaw.relaxed == 3);
+}
+
 void TestFaults() {
   FakeActuator a, b;
   b.register_result = -7;
   YawPitchGimbal partial;
   assert(partial.Register(TwoConfig(a, b)) == Status::kDeviceError);
-  assert(a.relaxed == 1 && b.relaxed == 1);
+  assert(a.relaxed == 1 && b.relaxed == 0);  // 未取得所有权的地址可能属于另一机构。
+  assert(partial.feedback().health.fault_mask == 2);
+  FakeActuator none_a, none_b;
+  none_a.register_result = none_b.register_result = -1;
+  auto empty_config = TwoConfig(none_a, none_b);
+  empty_config.continue_on_axis_failure = true;
+  YawPitchGimbal empty;
+  assert(empty.Register(empty_config) == Status::kDeviceError);
+  assert(!none_a.relaxed && !none_b.relaxed && empty.Disable() == Status::kInvalidState);
   assert(partial.Disable() == Status::kInvalidState);
   assert(partial.Enable() == Status::kInvalidState);
 
@@ -418,5 +494,7 @@ int main() {
   TestTransitionRequiresFeedbackAndSettling();
   TestConfiguration();
   TestCyclicYaw();
+  TestDegradedFeedback();
+  TestStrictFeedback();
   TestFaults();
 }

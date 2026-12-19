@@ -42,73 +42,84 @@ bool GimbalTask::Start(mr::module::gimbal::YawPitchGimbal& gimbal,
 }
 
 bool GimbalTask::Init() {
-  const uint32_t now_ms = io_.now_ms(io_.context);
-  if (gimbal_->Register(config_.module) != mr::module::gimbal::Status::kOk ||
-      !ReadInputs(now_ms) ||
-      !Fresh(now_ms, imu_.timestamp_ms, config_.imu_timeout_ms) ||
-      gimbal_->Enable() != mr::module::gimbal::Status::kOk)
-    return false;
-
-  pitch_target_rad_ = gimbal_->feedback().angles[1];
-  status_.mode = GimbalTaskMode::kTracking;
-  status_.encoder_angles = gimbal_->feedback().angles;
-  status_.imu_base_yaw_rad = imu_.base_world_yaw_rad;
-  status_.valid = true;
+  if (gimbal_->Register(config_.module) != mr::module::gimbal::Status::kOk) return false;
+  status_.mode = GimbalTaskMode::kWaitingInput;
   return Publish();
 }
 
 bool GimbalTask::Step(float dt_s) {
-  const uint32_t now_ms = io_.now_ms(io_.context);
-  if (!ReadInputs(now_ms) || !Fresh(now_ms, command_.timestamp_ms, config_.command_timeout_ms) ||
-      !Fresh(now_ms, imu_.timestamp_ms, config_.imu_timeout_ms))
-    return false;
-
+  using mr::module::gimbal::Lifecycle;
+  using mr::module::gimbal::Status;
+  ++status_.heartbeat;
+  status_.valid = false;
+  const bool have_command = io_.read_command(io_.context, &command_);
+  const bool have_imu = io_.read_imu_yaw(io_.context, &imu_);
+  const uint32_t now = io_.now_ms(io_.context);
+  const bool fresh = have_command && command_.valid &&
+      Fresh(now, command_.timestamp_ms, config_.command_timeout_ms) &&
+      mr::component::math::is_finite_scalar(command_.target_world_yaw_rad) &&
+      mr::component::math::is_finite_scalar(command_.target_pitch_rad);
+  const bool pose = have_imu && imu_.valid && Fresh(now, imu_.timestamp_ms, config_.imu_timeout_ms) &&
+      mr::component::math::is_finite_scalar(imu_.base_world_yaw_rad);
+  if (!fresh || !pose) status_.release_required = true;
+  if (fresh && !command_.enabled) status_.release_required = false;
+  if (!fresh || !pose || !command_.enabled || status_.release_required) {
+    if (gimbal_->lifecycle() == Lifecycle::kEnabled && gimbal_->Disable() != Status::kOk) return false;
+    (void)gimbal_->PollFeedback(config_.allow_idle_probe);
+    status_.mode = GimbalTaskMode::kWaitingInput;
+    return Publish();
+  }
+  if (gimbal_->lifecycle() == Lifecycle::kReady) {
+    if (gimbal_->PollFeedback(true) != Status::kOk) {
+      status_.mode = GimbalTaskMode::kWaitingFeedback;
+      return Publish();
+    }
+    if (gimbal_->Enable() != Status::kOk) return false;
+    pitch_target_rad_ = gimbal_->feedback().angles[1];
+  }
   const float yaw_target = mr::component::math::wrap_to_pi(
       command_.target_world_yaw_rad - imu_.base_world_yaw_rad - config_.yaw_zero_offset_rad);
   pitch_target_rad_ = mr::component::math::move_towards(
       pitch_target_rad_, command_.target_pitch_rad, config_.pitch_rate_rad_s * dt_s);
   const mr::module::gimbal::YawPitchGimbal::Target target{yaw_target, pitch_target_rad_};
 
-  if (gimbal_->SetTarget(target) != mr::module::gimbal::Status::kOk ||
-      gimbal_->Update(dt_s) != mr::module::gimbal::Status::kOk)
-    return false;
-
-  status_.mode = GimbalTaskMode::kTracking;
-  status_.encoder_angles = gimbal_->feedback().angles;
+  if (gimbal_->SetTarget(target) != Status::kOk) return false;
+  const auto result = gimbal_->Update(dt_s);
+  if (result == Status::kInvalidFeedback) {
+    status_.release_required = true;
+    status_.mode = GimbalTaskMode::kWaitingFeedback;
+    return Publish(true);
+  }
+  if (result != Status::kOk) return false;
+  status_.valid = gimbal_->feedback().health.submitted_mask == 3;
+  status_.mode = status_.valid ? GimbalTaskMode::kTracking : GimbalTaskMode::kWaitingEnable;
+  if (!status_.valid) pitch_target_rad_ = gimbal_->feedback().angles[1];
   status_.imu_base_yaw_rad = imu_.base_world_yaw_rad;
-  ++status_.heartbeat;
-  status_.valid = true;
   return Publish();
 }
 
 void GimbalTask::Fault(mr::task::TaskFault why) {
-  (void)why;
-  if (gimbal_ && gimbal_->lifecycle() != mr::module::gimbal::Lifecycle::kUninitialized)
-    (void)gimbal_->Disable();
   status_.mode = GimbalTaskMode::kFault;
+  status_.fault = why;
   status_.valid = false;
-  (void)Publish();
+  status_.release_required = true;
+  (void)Publish(true);
 }
 
-bool GimbalTask::ReadInputs(uint32_t now_ms) {
-  GimbalCommand command{};
-  if (!io_.read_command(io_.context, &command) || !command.valid ||
-      !mr::component::math::is_finite_scalar(command.target_world_yaw_rad) ||
-      !mr::component::math::is_finite_scalar(command.target_pitch_rad) ||
-      !Fresh(now_ms, command.timestamp_ms, config_.command_timeout_ms))
-    return false;
-  command_ = command;
-
-  GimbalImuYaw imu{};
-  if (!io_.read_imu_yaw(io_.context, &imu) || !imu.valid ||
-      !mr::component::math::is_finite_scalar(imu.base_world_yaw_rad))
-    return false;
-  imu_ = imu;
-  return true;
-}
-
-bool GimbalTask::Publish() {
-  return !io_.publish_status || io_.publish_status(io_.context, &status_);
+bool GimbalTask::Publish(bool stop) {
+  bool stopped = true;
+  if (gimbal_) {
+    // Disable 会清空反馈，故障快照应保留触发停机的测量和失能失败的轴。
+    status_.health = gimbal_->feedback().health;
+    status_.encoder_angles = gimbal_->feedback().angles;
+    if (stop && gimbal_->lifecycle() != mr::module::gimbal::Lifecycle::kUninitialized) {
+      const auto result = gimbal_->Disable();
+      status_.health.enabled_mask = 0;
+      status_.health.fault_mask |= gimbal_->feedback().health.fault_mask;
+      stopped = result == mr::module::gimbal::Status::kOk;
+    }
+  }
+  return (!io_.publish_status || io_.publish_status(io_.context, &status_)) && stopped;
 }
 
 }  // namespace app

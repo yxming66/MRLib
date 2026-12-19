@@ -1,40 +1,14 @@
-# Yaw-pit gimbal task example
+# 两轴云台示例
 
-`gimbal_task.cpp` is a basic two-axis yaw-pit application example. It uses
-`YawPitchGimbal` directly and `PeriodicTask`; it
-contains no mechanism-specific folding state machine. A project with an extra
-mechanism such as folding can implement that sequence in its own application
-code.
+`MR_EXAMPLE_ENABLE_GIMBAL=ON` 在 FDCAN2 装配两台 DM4310 V1.2，默认 2 ms 周期。检查 `robot_config.hpp` 的电机 ID、反馈 ID、减速比、反向、MIT 增益、限位和 `MotorConfig` 的协议量程。`gimbal_assembly.cpp` 持有设备与受保护快照；`gimbal_task.cpp` 处理授权、时间戳和坐标转换；`YawPitchGimbal` 负责关节控制。
 
-The board project owns the yaw and pitch actuators, their CAN IDs, zero offsets, gains, and safety limits. A typical setup in its running `Task_Init` looks like this:
+项目命令中心向 `SubmitGimbalCommand` 交付目标，底座姿态任务向 `SubmitGimbalBaseYaw` 交付航向。示例不默认为任何拨杆分配控制权。两处时间戳均来自同一板的毫秒时钟，不能用任务每次读取时刻替代原采样时刻。`ReadGimbalStatus` 返回任务快照，以下接口只在任务上下文调用。
 
 ```cpp
-static mr::module::gimbal::YawPitchGimbal gimbal;
-static app::GimbalTask gimbal_task;
-
-app::GimbalTaskConfig config{};
-config.module.axes = {&yaw_actuator, &pitch_actuator};
-config.module.gains = {{{yaw_kp, yaw_kd}, {pitch_kp, pitch_kd}}};
-config.module.limits[0] = {-mr::component::math::kPi, mr::component::math::kPi};
-config.module.limits[1] = {-mr::component::math::kHalfPi, mr::component::math::kHalfPi};
-config.period_us = 2000;
-config.yaw_zero_offset_rad = 0.0f;
-config.pitch_rate_rad_s = 0.8f;
-
-const app::GimbalTaskIo io{
-    &board_context, BoardNowMs, ReadLatestGimbalCommand,
-    ReadLatestChassisImuYaw, PublishGimbalStatus};
-if (!gimbal_task.Start(gimbal, io, config)) {
-  // Record task creation failure; the actuators remain disabled.
-}
+app::SubmitGimbalBaseYaw({base_yaw_rad, imu_sample_ms, imu_valid});
+app::SubmitGimbalCommand({world_yaw_rad, pitch_rad, source_ms, source_valid, enabled});
 ```
 
-`GimbalTask::Start` creates the static `PeriodicTask`. The task registers the actuators, reads encoder feedback, validates fresh command and IMU snapshots, then enables the module. Each cycle computes the joint yaw target as:
-
-```text
-joint_yaw = target_world_yaw - base_world_yaw - yaw_zero_offset
-```
-
-The pitch target follows the command with a rate limit. The `YawPitchGimbal::Update` method reads encoder feedback, computes the mode output, commits actuator commands, and uses encoder feedback for actuator control and diagnostics. The sample assumes the IMU is fixed to the chassis and reports chassis world yaw; adapt the conversion if the IMU is mounted elsewhere.
-
-All angles are radians. The example does not select actuator models, configure board communication, perform homing, or define mechanism-specific sequences. Check zero directions, hard stops, gains, and command freshness for the actual mechanism before enabling motors.
+- 上电、输入超时或跟踪中断线后，先收到有效的 `enabled=false`，再由新鲜的 `enabled=true` 授权。等待输入时仍更新心跳，默认只读。显式打开 `kAllowProbe` 后空闲时可发限频的零增益 MIT 应答探测。
+- 有授权、无反馈时进入 `kWaitingFeedback`，请求探测；有测量但未获使能确认时为 `kWaitingEnable`。两轴本周期都提交成功后才标记 `kTracking`。配置、输出与调度错误进入 `kFault`。
+- 目标关节 yaw 为 `wrap_to_pi(世界目标航向 − 底座世界航向 − 安装零偏)`，pitch 是限速后的关节角。**此变换要求 IMU 固定在底座。** 若使用头部 IMU，应另做头部世界角外环，不能把头部 yaw 填成底座 yaw。单独打开板载 IMU 开关不会自动绑定安装位置。

@@ -102,15 +102,15 @@ float dt_s = timer.Update();
 
 所有电机显式配置 `CanPort*`，可选 `bsp/adapters/can_port.hpp` 接入现有 FDCAN；公共电机头及协议不含 HAL/RTOS。每条物理总线只能持有一个端口实例。实例通过固定容量端点登记拒绝重复反馈地址、冲突命令地址或重复 LZ 目标，容量不足明确返回错误。登记和周期调度须在单个上下文串行执行。
 
-RM/DM/LZ 将原接收时间戳和序号写入 `MotorState`。重复 latest 或队列暂空时，缓存持续有效到配置帧龄；轮询不刷新时间。错误帧、驱动错误、过期帧立即失效；`MotorT::Update` 失败会清除待发控制，设备故障也作为失败返回。温度限制触发后拒绝本次操作并按配置 Relax，不会将“放松成功”误报成“控制成功”；默认阈值 70/80°C，显式非正阈值关闭对应检查。
+RM/DM/LZ 将原接收时间戳和序号写入 `MotorState`。重复 latest 或队列暂空时，缓存持续有效到配置帧龄；轮询不刷新时间。DM 坏帧不更新缓存，原有效反馈只保留到超时；驱动读取失败和过期立即失效；`MotorT::Update` 失败会清除待发控制，设备故障也作为失败返回。温度限制触发后拒绝本次操作并按配置 Relax，不会将“放松成功”误报成“控制成功”；默认阈值 70/80°C，显式非正阈值关闭对应检查。
 
 DM/LZ 协议按电机输出轴的 rad、rad/s、Nm 通信，只换算机构附加传动比，MIT 增益除以外部传动比平方。DM 的 MIT 量程由实例配置，必须匹配固件；LZ 当前只支持 Motion，SetPosition 的非零速度上限返回不支持，不能当作目标速度。完整配置、停机与迁移约定见 `User/device/motor/README.md`。
 
 ## RM 电机周期输出
 
-项目为每条物理端口持有一个 `RmCommandBus`：`BeginCycle → 各电机 CommitCommand → Flush`。Commit 仅暂存，Flush 每个使用的组发送一次，未提交槽位置零。失败组可重试，已成功组不重发；开始下一周期会丢弃旧失败组命令。Relax/Disable 同样需要最终 Flush。发送成功只代表底层接受请求，不代表硬件已执行。
+首次注册 RM 槽位时取得总线所有权，释放最后一个槽位或销毁总线后归还。`BspCanPort` 按 BSP 端点判重，其他自定义端口须保证同一物理总线共享所有权。项目为每条物理端口持有一个 `RmCommandBus`：`BeginCycle → 各电机 CommitCommand → Flush`。Commit 仅暂存，Flush 每个使用的组发送一次，未提交槽位置零。失败组可重试，已成功组不重发；开始下一周期会丢弃旧失败组命令。Relax/Disable 同样需要最终 Flush。发送成功只代表底层接受请求，不代表硬件已执行。
 
-错误出口也必须 Flush；`examples/device_execution/app/rm_chassis_cycle.hpp` 展示完整调度及发送失败后的停机策略，已用真实模块/轮子/电机协议主机集成测试验证。板级 CAN 初始化、线程安排、实际时序与实机停机仍需项目验收。
+错误出口也必须 Flush；`examples/project_template/app/rm_chassis_cycle.hpp` 展示完整调度及发送失败后的停机策略，已用真实模块/轮子/电机协议主机集成测试验证。板级 CAN 初始化、线程安排、实际时序与实机停机仍需项目验收。
 
 ## 电机输出端状态与控制
 
@@ -150,7 +150,7 @@ StepOnce.valid=false 时输出为零、内部速度参考不推进。LQR 接收�
 
 Center 由单线程持有，禁止复制/移动，析构所有内嵌对象；外部 sink 指针、名称与
 资源须活过 Center。input 类型唯一；output 返回可检查 OutputRef，容量错误后锁存
-安全输出。普通更新失败/offline 的 input 不参与路由，publish 后检查 last_publish_ok。
+安全输出。普通更新失败/offline 的 input 不参与路由，publish 后检查 last_publish_ok。逐输出诊断和路由编号见 [CmdCenter 示例](../examples/project_template/app/cmd_center.md)。
 Freshest 要求所有路由输入提供同一 uint32 毫秒时钟的 timestamp_ms()，按最旧输入帧龄
 比较，时间间隔小于半个回绕周期；它不提供自动超时，过期规则放 input.online/condition。
 CMSIS sink 默认不 reset；显式 reset 只用于独占生产者任务，清空整个队列。

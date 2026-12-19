@@ -148,6 +148,22 @@ void TestVectorProjectionUtilities() {
   Expect(Near(perpendicular[0][0], 1.0f) && Near(perpendicular[1][0], 0.0f) &&
              Near(perpendicular[2][0], 3.0f),
          "perpendicular vector component removes the axis projection");
+  mr::robotics::core::Vec3 x_axis;
+  x_axis[0][0] = 3.0f;  // angle_about_axis 也应支持非单位转轴。
+  mr::robotics::core::Vec3 from;
+  from[1][0] = 1.0f;
+  mr::robotics::core::Vec3 to;
+  to[2][0] = 1.0f;
+  Expect(Near(angle_about_axis(x_axis, from, to), mr::component::math::kHalfPi),
+         "signed angle about a non-unit axis follows the right-hand convention");
+
+  Scalar fitted = 0.0f;
+  Expect(fit_periodic_angle(0.1f, 6.3f, -0.2f, 6.4f, true, fitted) &&
+             Near(fitted, 0.1f + mr::component::math::kTwoPi),
+         "periodic angle fitting chooses the nearest equivalent inside limits");
+  Expect(!fit_periodic_angle(0.1f, 0.1f, 1.0f, 2.0f, true, fitted),
+         "periodic angle fitting rejects a range with no equivalent angle");
+
 }
 int main() {
   TestVectorProjectionUtilities();
@@ -1090,19 +1106,5 @@ int main() {
     return 1;
   }
   std::printf("arm host tests passed\n");
-  return 0;  mr::robotics::core::Vec3 x_axis;
-  x_axis[0][0] = 3.0f;  // angle_about_axis 也应支持非单位转轴。
-  mr::robotics::core::Vec3 from;
-  from[1][0] = 1.0f;
-  mr::robotics::core::Vec3 to;
-  to[2][0] = 1.0f;
-  Expect(Near(angle_about_axis(x_axis, from, to), -mr::component::math::kHalfPi),
-         "signed angle about a non-unit axis follows the right-hand convention");
-
-  Scalar fitted = 0.0f;
-  Expect(fit_periodic_angle(0.1f, 6.3f, -0.2f, 6.4f, true, fitted) &&
-             Near(fitted, 0.1f + mr::component::math::kTwoPi),
-         "periodic angle fitting chooses the nearest equivalent inside limits");
-  Expect(!fit_periodic_angle(0.1f, 0.1f, 1.0f, 2.0f, true, fitted),
-         "periodic angle fitting rejects a range with no equivalent angle");
+  return 0;
 }

@@ -44,11 +44,12 @@ class ChassisAssembly final {
       feedback[i].position_rad = state.position_rad;
       feedback[i].velocity_rad_s = state.velocity_rad_s;
       feedback[i].torque_nm = state.torque_nm;
+      feedback[i].temperature_c = state.temperature_c;
       feedback[i].timestamp_ms = state.last_feedback_tick;
       feedback[i].sequence = state.feedback_sequence;
       feedback[i].online = feedback_results[i] == DEVICE_OK && state.online &&
                            state.feedback_valid && state.position_valid &&
-                           !state.protocol_fault;
+                           !state.protocol_fault && !state.temperature_limit_latched;
       if (feedback[i].online) online_mask |= static_cast<uint8_t>(1u << i);
     }
     return online_mask;
@@ -66,6 +67,7 @@ class ChassisAssembly final {
     float position_rad = 0.0f;
     float velocity_rad_s = 0.0f;
     float torque_nm = 0.0f;
+    float temperature_c = 0.0f;
     bool online = false;
   };
   std::array<MotorFeedback, 4> feedback{};

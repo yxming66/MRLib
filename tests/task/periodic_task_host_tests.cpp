@@ -105,6 +105,9 @@ int main() {
 
   Run(mr::task::TaskFault::kStepFailed, 3);
   assert(waits == 2);
+  assert(running_task.health().phase == mr::task::TaskPhase::Exited);
+  assert(running_task.health().heartbeat == 3 && running_task.health().last_step_tick == 2);
+  assert(running_task.health().first_fault == mr::task::TaskFault::kStepFailed);
   fail_init = true;
   Run(mr::task::TaskFault::kInitFailed, 0);
   assert(waits == 0);
@@ -112,6 +115,7 @@ int main() {
   overrun = true;
   Run(mr::task::TaskFault::kDeadlineMissed, 1);
   assert(waits == 0);  // No catch-up loops or additional nonzero control output.
+  assert(running_task.health().missed_deadlines == 1);
   overrun = false;
   fail_delay = true;
   Run(mr::task::TaskFault::kDelayFailed, 1);
@@ -124,5 +128,6 @@ int main() {
   assert(immediate_task.Create(config, hooks, storage));
   assert(inits == 1 && faults == 1 && steps == 0);
   assert(last_fault == mr::task::TaskFault::kInitFailed);
+  assert(immediate_task.health().phase == mr::task::TaskPhase::Exited);
   assert(!immediate_task.Create(config, hooks, storage));
 }

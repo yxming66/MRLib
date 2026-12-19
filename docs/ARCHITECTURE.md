@@ -1,5 +1,7 @@
 # 库架构与维护原则
 
+对照四套开源电控框架的[架构方向与七阶段实施记录](ARCHITECTURE_DIRECTION.md)讨论命令仲裁、机构特化、设备降级与验收顺序。本文记录当前维护原则。
+
 当前设计以 C/C++ 库的易维护性为首要目标。项目通过普通代码完成装配，CMake 处理编译依赖。不要求 Python、YAML 或代码生成器；旧的两套 YAML 配置、Schema、mrctl 与装配/任务生成链路已删除。未来自动配置只能作为独立可选工具，不能成为新增功能的前置工作。
 
 ## 分层
@@ -28,7 +30,7 @@
 
 ## 参数和装配
 
-示例 `examples/h7_integration/app/robot_params.hpp` 保存有类型的配置值，`chassis_assembly.hpp` 和 `arm_assembly.hpp` 直接创建并连接设备。它们是项目文件，复制后直接修改。几何/限位/PID 等属于 app 参数，UART/CAN 用途选择属于 board/bindings.hpp，波特率/引脚仍由 Cube 配置。
+项目模板的 [robot_config.hpp](../examples/project_template/app/robot_config.hpp) 保存有类型的配置值，[chassis_assembly.hpp](../examples/project_template/app/chassis_assembly.hpp) 展示底盘电机和总线的装配。它们是项目文件，复制后直接修改。几何/限位/PID 等属于 app 参数，UART/CAN 用途选择属于 board/bindings.hpp，波特率/引脚仍由 Cube 配置。
 
 项目可以拆分参数文件，按功能独立管理；不要求所有项目使用相同的一套巨型配置结构。模块必须提供可直接调用的类型化接口、明确的单位和有效性检查。
 
@@ -51,4 +53,4 @@
 
 ## 当前边界
 
-H723 示例有完整构建基线。UART/PWM/SPI/GPIO/FDCAN 由 board 登记，BMI088 显式接收硬件配置；时间通过直接链接的 Board_Time* 实现，TIM2 选择仅在示例 board。BSP 仍使用 H7 HAL，GPIO 的 EXTI 适配仍面向 H7 M7，SPI 当前单所有者，FDCAN 总线操作由项目串行调度。详见 BSP_PORTABILITY_AUDIT.md。本库仍为测试版本，未进行本轮板上验证。
+[H723 示例](../examples/project_template/README.md) 需配合项目自己的 Cube 工程使用。UART/PWM/SPI/GPIO/FDCAN 由 board 登记，BMI088 显式接收硬件配置；时间通过直接链接的 Board_Time* 实现，示例在 [board/time_source.c](../examples/project_template/board/time_source.c) 选择 TIM23。BSP 仍使用 H7 HAL，GPIO 的 EXTI 适配仍面向 H7 M7，SPI 当前单所有者，FDCAN 总线操作由项目串行调度。详见 [BSP 移植审查](BSP_PORTABILITY_AUDIT.md)。本库仍为测试版本，未进行本轮板上验证。

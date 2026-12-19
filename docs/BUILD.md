@@ -11,7 +11,7 @@ cmake --build build/cmake-host
 ctest --test-dir build/cmake-host --output-on-failure
 ```
 
-当前包括 C11 基础组件、C++17 基础组件、滤波、计时、姿态/校准/告警服务、RM/DM/LZ 电机协议 fake-CAN 路径、C PID 核心、C++ PID/旧参数适配、机械臂、底盘运动学和统一底盘模块以及矩阵/轨迹、固定存储和几何有效性共 37 项主机回归测试。测试直接编译实际 C AHRS、滤波、PID 适配、CRC16、C++ timer 和 RM/DM/LZ protocol；电机总线使用注入的 CanPort 测试替身，不需要 STM32 HAL/RTOS。
+当前包括 C11 基础组件、C++17 基础组件、滤波、计时、姿态/校准/告警服务、RM/DM/LZ 电机协议 fake-CAN 路径、C PID 核心、C++ PID/旧参数适配、机械臂、底盘运动学和统一底盘模块以及矩阵/轨迹、固定存储和几何有效性等测试。默认配置共 46 项，包含命令仲裁、任务与机构故障恢复、响应分析、监控并发和参数事务。测试直接编译实际 C AHRS、滤波、PID 适配、CRC16、C++ timer 和 RM/DM/LZ protocol；电机总线使用注入的 CanPort 测试替身，不需要 STM32 HAL/RTOS。
 
 滤波测试检查截止频率处的 -3 dB 响应、陷波中心衰减、C/C++ 一致性与变周期切换；服务测试检查重复/过期反馈、实际采样间隔、重新校准和告警保持。上述主机测试不验证真实 CAN 外设或板级运行；H723 固件链接由独立示例验证。
 
@@ -31,7 +31,7 @@ ctest --test-dir build/manual-consumer --output-on-failure
 
 不需要 Python、YAML、生成头或 CLI。所有 target 的源、include 与依赖直接定义在 cmake/MrTargets.cmake；新增功能只更新对应 CMake 声明。
 
-示例复制到独立目录后，配置时加 `"-DMR_LIBRARY_ROOT=D:/path/to/MRLib"`。H7 示例使用相同参数选择库，另用 MR_CUBE_ROOT 选择匹配的 Cube 工程；不要把两者混为一个路径。完整过程见 [新项目接入](NEW_PROJECT.md)。
+示例复制到独立目录后，配置时加 `"-DMR_LIBRARY_ROOT=D:/path/to/MRLib"`。H7 模板在本板 Cube 目录中使用相同参数选择库，Cube 源码由 `add_subdirectory(cmake/stm32cubemx)` 接入。完整过程见 [新项目接入](NEW_PROJECT.md)。
 
 ## 作为子目录使用
 
@@ -45,34 +45,24 @@ target_link_libraries(robot_firmware PRIVATE
 )
 ```
 
-当前公共 target：
+公共目标由 [MrTargets.cmake](../cmake/MrTargets.cmake) 维护，传递 `User` 头文件路径和已声明的依赖。Cube 若已对固件调用 plain 形式的 `target_link_libraries`，同一目标也要用 plain 形式（不加 `PRIVATE`）。
 
 | Target | 用途 |
 | --- | --- |
-| `mr::component_math` | 共用 C11 标量核心、薄 C++17 入口和其他 C++ 数学工具 |
-| `mr::component_filter` | 通用滤波器头文件 |
-| `mr::component_controller` | 通用控制器头文件 |
-| `mr::component_trajectory` | 轨迹规划组件 |
-| `mr::robotics_core` | 旋转与变换类型和实现 |
-| `mr::robotics_chassis` | 底盘运动学 |
-| `mr::module_chassis` | 统一底盘控制接口 |
-| `mr::robotics_arm` | 机械臂算法 |
+| `mr::component_math`、`mr::component_filter`、`mr::component_controller`、`mr::component_trajectory` | 数学、滤波、控制和轨迹头文件 |
+| `mr::component_timer`、`mr::component_mrlink` | 计时实现、MRLink 协议和 CRC16 |
+| `mr::component_system_analysis`、`mr::component_monitor`、`mr::component_parameter` | [激励与分析、监控、参数事务](../examples/control_bench/README.md)，独立选择 |
+| `mr::robotics_core`、`mr::robotics_chassis`、`mr::robotics_arm` | 旋转与变换、底盘运动学、机械臂算法 |
+| `mr::device_motor`、`mr::device_motor_controller`、`mr::device_soft_limit_learning` | RM/DM/LZ 电机协议、控制器和软限位学习 |
+| `mr::device_hi12`、`mr::module_attitude` | HI12 驱动接口、姿态估计（含 `ahrs.c`，应用显式选算法） |
+| `mr::module_chassis`、`mr::module_gimbal`、`mr::module_shoot`、`mr::module_stair_assist` | 底盘、云台、发射与台阶机构 |
+| `mr::module_audio`、`mr::module_cloudmusic` | 音符播放、外部播放列表与曲目控制 |
 
-库 target 会传递 `User` 头文件路径和已声明的依赖。目标工程仍负责 HAL、RTOS、启动文件、链接脚本、BSP 与具体设备适配。
-
-timer 已登记为 mr::component_timer；姿态估计与告警服务尚未登记为独立 target；手工接入时显式添加所需实现。C++ 低通/陷波和告警为头文件实现；C 滤波 API 需编译 `User/component/filter/filter.c`，timer 需 `User/component/timer.cpp`，姿态估计需 `User/component/ahrs.c`，并设置 `User` 为 include 路径。详细接口、单位和迁移变化见 [基础服务接口](USER_SERVICES.md)。
+板级工程仍负责 HAL、RTOS、启动文件、链接脚本、BSP 和具体设备适配。C 滤波 API 单独编译 `User/component/filter/filter.c`，不要重复加入已由目标编译的源。详细接口见 [基础服务接口](USER_SERVICES.md)。
 
 共享 PID 核心为 `component/controller/pid_core.h`，C11 和 C++17 均可使用，无需额外源文件；C++ `pid.hpp` 通过既有 `mr::component_controller` 使用。旧 `PID_Init/Calc/Reset` 入口需显式编译 `User/component/pid.c`；PID 自身不再需要链接 `filter.c`，滤波计算直接复用头文件核心。
 
-本次模块边界调整新增公共目标：
-
-| Target | 用途 |
-| --- | --- |
-| `mr::device_joint_interface` | 通用执行器与关节接口 |
-| `mr::module_audio` | C11 音符播放状态机，无设备依赖 |
-| `mr::module_cloudmusic` | 外部播放列表与曲目控制，依赖 module_audio |
-
-新增机械臂模块和音乐主机回归；三轴装配示例也参与测试编译。曲谱无需加入公共依赖，应用显式添加 `resources/music` 中的单曲源文件，见 `examples/music/README.md`。
+曲谱无需加入公共依赖，应用显式添加 `resources/music` 中的单曲源文件，见 `examples/music/README.md`。
 
 
 FDCAN 回归编译真实 BSP 和 H7 board 过滤函数，覆盖端点校验、失败回滚/锁定、FIFO 隔离、恢复失败和 CAN FD 帧；H7 时间源回归编译真实 board 实现，覆盖 pending/读取期间溢出和 HAL tick 回绕。两者使用 HAL/CMSIS 测试替身，不能代替实机时序验证。接入见 [FDCAN](FDCAN_BINDINGS.md)、[时间源](TIME_SOURCE.md)。
@@ -91,13 +81,9 @@ py -3 tools/check_user_io_h7.py --board-root D:/STM32Projects_HAL/board-H7/zzrob
 作为子目录引入库时，父工程应先声明 `project(... LANGUAGES C CXX)`，因为库含有 C 与 C++ 导出目标。
 
 
-## 完整 H723 固件基线
+## H723 板级模板
 
-[H7 集成示例](../examples/h7_integration/README.md)现在提供独立 CMake/board/app 工程，使用真实 Cube/HAL/FreeRTOS 和本库的 RM 底盘、DM 关节机械臂及 UART MRLink，生成 ELF/BIN/map。默认禁止电机 TX，外部 zzrobot 工程只读。默认构建额外严格编译全部 35 个 User 生产实现；公共头检查脚本分别检查 C++17 与 C11 的独立 include。
-
-完整链接已经验证；烧录、Cache 开启与真实控制验收尚未完成。这个示例只覆盖选定的实际装配，不表示所有可选功能组合都已链接验证。详细构建步骤、板级前提与待验收项目见示例 README。
-
-H7 使用普通 C++ 手写装配：app/robot_params.hpp 管理参数，app/chassis_assembly.hpp、arm_assembly.hpp 连接设备，board/bindings.hpp 选择硬件。任务与线程存储由项目显式维护。库 target 自动传递编译依赖；详见 [板级接入](BOARD_INTEGRATION.md)。
+[H7 模板](../examples/project_template/README.md) 提供可复制的 app、board 和 CMake 片段，配合项目的 Cube 工程编译。`app/robot_config.hpp` 定义参数，`board/bindings.hpp` 绑定端点。详见[板级接入](BOARD_INTEGRATION.md)。
 
 旧 GUI 勾选配置、两套项目 YAML/Schema、Python 装配/任务生成、JSON target 清单及 mrctl 已删除。公共依赖只在 CMake 中维护；初始来源 manifest 仍保留历史记录。
 

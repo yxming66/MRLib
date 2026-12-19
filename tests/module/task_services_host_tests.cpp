@@ -28,7 +28,7 @@ static bool Calibration() {
   return true;
 }
 static MrImuSample Sample(uint32_t sequence, uint64_t timestamp, float gyro_z = 0) {
-  return {{0, 0, 9.81f}, {0, 0, gyro_z}, timestamp, sequence, true};
+  return {{0, 0, 9.81f}, {0, 0, gyro_z}, timestamp, sequence, true, MrImuSource_kUnspecified};
 }
 static bool QuaternionEkfSelection() {
   using namespace mr::module::attitude;

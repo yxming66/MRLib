@@ -8,6 +8,7 @@
 #include "component/controller/pid_core.h"
 #include "component/filter/biquad.h"
 #include "device/device.h"
+#include "module/actuator_health.hpp"
 #include "device/motor/core/motor_state.hpp"
 
 namespace mr::module::shoot {
@@ -155,6 +156,7 @@ struct Feedback {
   std::array<MotorFeedback, kMaxFrictionMotors> friction{};
   MotorFeedback trigger{};
   bool valid = false;
+  ActuatorHealth health{};  // 摩擦轮按配置顺序排列，最后一位为拨弹电机。
 };
 
 struct Debug {
@@ -192,16 +194,25 @@ class Shoot final {
     for (std::size_t i = 0; i < total; ++i) {
       MotorDevice* device = At(i);
       if (device->Register() != DEVICE_OK) {
+        feedback_.health.fault_mask |= 1u << i;
         lifecycle_ = Lifecycle::kFault;
         return Status::kDeviceError;
       }
+      feedback_.health.registered_mask |= 1u << i;
     }
-    if (!ConfigureControllers()) {
+    configured_ = ConfigureControllers();
+    if (!configured_) {
       lifecycle_ = Lifecycle::kFault;
       return Status::kInvalidConfiguration;
     }
     lifecycle_ = Lifecycle::kRegistered;
     return Status::kOk;
+  }
+
+  // 未授权时仍可观察全部反馈，不发控制帧。
+  Status PollFeedback(uint32_t now_ms) {
+    if (lifecycle_ != Lifecycle::kRegistered) return Status::kInvalidState;
+    return ReadFeedback(now_ms);
   }
 
   Status Enable(uint32_t now_ms) {
@@ -210,9 +221,10 @@ class Shoot final {
     if (feedback_result != Status::kOk) return feedback_result;
     for (std::size_t i = 0; i < config_.friction_count + 1; ++i) {
       if (At(i)->Enable() != DEVICE_OK) {
-        lifecycle_ = Lifecycle::kFault;
-        return Status::kDeviceError;
+        feedback_.health.fault_mask |= 1u << i;
+        return DeviceFailure();
       }
+      feedback_.health.enabled_mask |= 1u << i;
     }
     lifecycle_ = Lifecycle::kEnabled;
     debug_.trigger_target_position_rad = TriggerDiskPosition();
@@ -222,13 +234,12 @@ class Shoot final {
   Status Disable() {
     if (lifecycle_ != Lifecycle::kEnabled && lifecycle_ != Lifecycle::kFault)
       return Status::kInvalidState;
-    ClearPending();
-    int8_t result = DEVICE_OK;
-    for (std::size_t i = 0; i < config_.friction_count + 1; ++i)
-      if (At(i)->Relax() != DEVICE_OK) result = DEVICE_ERR;
-    feedback_.valid = false;
-    lifecycle_ = result == DEVICE_OK ? Lifecycle::kRegistered : Lifecycle::kFault;
-    return result == DEVICE_OK ? Status::kOk : Status::kDeviceError;
+    if (!ReleaseMotors() || feedback_.health.registered_mask != AllMotors() || !configured_) {
+      lifecycle_ = Lifecycle::kFault;
+      return Status::kDeviceError;
+    }
+    lifecycle_ = Lifecycle::kRegistered;
+    return Status::kOk;
   }
 
   Status UpdateFeedback(uint32_t now_ms) {
@@ -252,86 +263,24 @@ class Shoot final {
   Status Update(float dt_s, uint32_t now_ms, const Command& command) {
     if (lifecycle_ != Lifecycle::kEnabled || !feedback_.valid)
       return Status::kInvalidState;
-    for (std::size_t i = 0; i < config_.friction_count + 1; ++i) {
-      const MotorFeedback& value = i == config_.friction_count
-          ? feedback_.trigger : feedback_.friction[i];
-      if (uint32_t(now_ms - value.timestamp_ms) > config_.feedback_timeout_ms) {
-        feedback_.valid = false;
-        ClearPending();
-        return Status::kStaleFeedback;
-      }
-    }
+    feedback_.health.submitted_mask = 0;
+    if (!FeedbackFresh(now_ms)) return StaleFeedback();
     if (!Finite(dt_s) || dt_s < 1.0e-6f || dt_s > 1.0f ||
-        static_cast<uint8_t>(command.mode) > static_cast<uint8_t>(Mode::kContinuous))
+        static_cast<uint8_t>(command.mode) > static_cast<uint8_t>(Mode::kContinuous)) {
+      ClearPending();
       return Status::kInvalidArgument;
+    }
     dt_s_ = dt_s;
     now_s_ += dt_s;
     UpdateHeat(dt_s);
     const bool ready = command.ready && command.mode != Mode::kSafe;
-    if (command.mode != Mode::kSafe && jam_state_ == JamState::kRecovering) {
-      last_fire_ = command.fire;
-      debug_.mode = command.mode;
-      if (!StageFriction(command.ready) ||
-          !StageTrigger(debug_.trigger_target_position_rad)) return DeviceFailure();
-      if (now_s_ - jam_since_s_ >= config_.jam_recovery_time_s &&
-          std::fabs(feedback_.trigger.current_a) <= config_.jam_recovery_current_a) {
-        debug_.jam_state = JamState::kNormal;
-        jam_state_ = JamState::kNormal;
-      }
-      return Status::kOk;
-    }
-    if (command.mode == Mode::kSafe) {
-      if (debug_.mode != Mode::kSafe) {
-        debug_.trigger_target_position_rad = TriggerDiskPosition();
-        ResetControllers();
-      }
-      debug_.running_state = RunningState::kIdle;
-      debug_.shots_remaining = 0;
-      if (!StageFriction(false) || !StageTrigger(debug_.trigger_target_position_rad))
-        return DeviceFailure();
-      debug_.mode = Mode::kSafe;
-      jam_state_ = JamState::kNormal;
-      debug_.jam_state = JamState::kNormal;
-      last_fire_ = command.fire;
-      return Status::kOk;
-    }
-    if (!ready) {
-      debug_.running_state = RunningState::kIdle;
-      debug_.shots_remaining = 0;
-      debug_.trigger_target_position_rad = TriggerDiskPosition();
-      ResetControllers();
-    }
-
-    const bool rising = ready && !last_fire_ && command.fire;
-    if (ready && debug_.running_state == RunningState::kIdle)
-      debug_.running_state = RunningState::kReady;
-    if (rising && debug_.running_state == RunningState::kReady) {
-      debug_.running_state = RunningState::kFiring;
-      debug_.trigger_target_position_rad = TriggerDiskPosition();
-      switch (command.mode) {
-        case Mode::kSingle: debug_.shots_remaining = 1; break;
-        case Mode::kBurst: debug_.shots_remaining = ClampShots(config_.burst_shots); break;
-        case Mode::kContinuous: debug_.shots_remaining = UINT16_MAX; break;
-        default: debug_.shots_remaining = 0; break;
-      }
-    }
-
-    if (debug_.running_state == RunningState::kFiring) {
-      const Status shot_result = AdvanceFeed(command);
-      if (shot_result != Status::kOk) return shot_result;
-    }
-    if (!command.fire && debug_.running_state == RunningState::kFiring) {
-      debug_.running_state = RunningState::kReady;
-      debug_.shots_remaining = 0;
-      debug_.trigger_target_position_rad = TriggerDiskPosition();
-    }
+    if (!ready) StopFeeding(command.mode);
+    else if (jam_state_ == JamState::kRecovering) CheckRecovery();
+    else UpdateFeeding(command);
     last_fire_ = command.fire;
     debug_.mode = command.mode;
-
-    if (!UpdateJam()) return DeviceFailure();
     if (!StageFriction(ready) || !StageTrigger(debug_.trigger_target_position_rad))
       return DeviceFailure();
-    (void)now_ms;
     return Status::kOk;
   }
 
@@ -346,28 +295,96 @@ class Shoot final {
     MrBiquadState state{};
   };
 
-  Status ReadFeedback(uint32_t now_ms) {
-    feedback_ = {};
-    for (std::size_t i = 0; i < config_.friction_count + 1; ++i) {
-      MotorDevice* device = At(i);
-      if (device->Update() != DEVICE_OK) return Status::kStaleFeedback;
-      const auto state = device->State();
-      const float current = device->CurrentA();
-      const float velocity_rpm = device->VelocityRpm();
-      if (!state.online || !state.feedback_valid || !state.position_valid ||
-          uint32_t(now_ms - state.last_feedback_tick) > config_.feedback_timeout_ms ||
-          !Finite(state.position_rad) || !Finite(state.velocity_rad_s) ||
-          !Finite(state.torque_nm) || !Finite(state.temperature_c) || !Finite(current) ||
-          !Finite(velocity_rpm)) {
-        feedback_.valid = false;
-        return Status::kStaleFeedback;
-      }
-      MotorFeedback value{state.position_rad, state.velocity_rad_s, velocity_rpm,
-                          state.torque_nm, current, state.temperature_c,
-                          state.last_feedback_tick, true};
-      if (i == config_.friction_count) feedback_.trigger = value;
-      else feedback_.friction[i] = value;
+  void StopFeeding(Mode mode) {
+    // 安全模式只在进入时捕获一次位置，后续周期保持；撤销 ready 也终止退弹。
+    if (mode != Mode::kSafe || debug_.mode != Mode::kSafe) {
+      debug_.trigger_target_position_rad = TriggerDiskPosition();
+      ResetControllers();
     }
+    debug_.running_state = RunningState::kIdle;
+    debug_.shots_remaining = 0;
+    debug_.jam_state = jam_state_ = JamState::kNormal;
+  }
+
+  void CheckRecovery() {
+    if (now_s_ - jam_since_s_ >= config_.jam_recovery_time_s &&
+        std::fabs(feedback_.trigger.current_a) <= config_.jam_recovery_current_a)
+      debug_.jam_state = jam_state_ = JamState::kNormal;
+  }
+
+  void UpdateFeeding(const Command& command) {
+    const bool rising = !last_fire_ && command.fire;
+    if (debug_.running_state == RunningState::kIdle)
+      debug_.running_state = RunningState::kReady;
+    if (rising && debug_.running_state == RunningState::kReady) {
+      debug_.running_state = RunningState::kFiring;
+      debug_.trigger_target_position_rad = TriggerDiskPosition();
+      switch (command.mode) {
+        case Mode::kSingle: debug_.shots_remaining = 1; break;
+        case Mode::kBurst: debug_.shots_remaining = ClampShots(config_.burst_shots); break;
+        case Mode::kContinuous: debug_.shots_remaining = UINT16_MAX; break;
+        default: debug_.shots_remaining = 0; break;
+      }
+    }
+
+    if (debug_.running_state == RunningState::kFiring) AdvanceFeed(command);
+    if (!command.fire && debug_.running_state == RunningState::kFiring) {
+      debug_.running_state = RunningState::kReady;
+      debug_.shots_remaining = 0;
+      debug_.trigger_target_position_rad = TriggerDiskPosition();
+    }
+    UpdateJam();
+  }
+
+  uint32_t AllMotors() const { return (1u << (config_.friction_count + 1)) - 1u; }
+
+  bool FeedbackFresh(uint32_t now_ms) {
+    auto& health = feedback_.health;
+    for (std::size_t i = 0; i <= config_.friction_count; ++i) {
+      auto& sample = i == config_.friction_count ? feedback_.trigger : feedback_.friction[i];
+      if (now_ms - sample.timestamp_ms <= config_.feedback_timeout_ms) continue;
+      health.valid_mask &= ~(1u << i);
+      health.fault_mask |= 1u << i;
+      sample.online = false;
+    }
+    return health.valid_mask == AllMotors();
+  }
+
+  Status StaleFeedback() {
+    feedback_.valid = false;
+    ClearPending();
+    ResetFeed();
+    return Status::kStaleFeedback;
+  }
+
+  Status ReadFeedback(uint32_t now_ms) {
+    auto& health = feedback_.health;
+    health.valid_mask = health.online_mask = health.fault_mask = health.submitted_mask = 0;
+    // 即使一个摩擦轮失联，也采集其余设备用于定位；联动动作仍要求全部反馈有效。
+    for (std::size_t i = 0; i <= config_.friction_count; ++i) {
+      const uint32_t bit = 1u << i;
+      auto& sample = i == config_.friction_count ? feedback_.trigger : feedback_.friction[i];
+      sample = {};
+      MotorDevice* device = At(i);
+      const auto result = device->Update();
+      const auto state = device->State();
+      if (state.online) health.online_mask |= bit;
+      const float current = device->CurrentA();
+      const float rpm = device->VelocityRpm();
+      if (result != DEVICE_OK || !state.online || !state.feedback_valid || !state.position_valid ||
+          state.protocol_fault || state.temperature_limit_latched ||
+          now_ms - state.last_feedback_tick > config_.feedback_timeout_ms ||
+          !Finite(state.position_rad) || !Finite(state.velocity_rad_s) || !Finite(state.torque_nm) ||
+          !Finite(state.temperature_c) || !Finite(current) || !Finite(rpm)) {
+        health.fault_mask |= bit;
+        continue;
+      }
+      health.valid_mask |= bit;
+      sample = {state.position_rad, state.velocity_rad_s, rpm, state.torque_nm,
+                current, state.temperature_c, state.last_feedback_tick, true};
+    }
+    if (health.valid_mask != AllMotors()) return StaleFeedback();
+    if (!feedback_.valid) debug_.trigger_target_position_rad = TriggerDiskPosition();
     feedback_.valid = true;
     return Status::kOk;
   }
@@ -566,7 +583,7 @@ class Shoot final {
     }
   }
 
-  Status AdvanceFeed(const Command& command) {
+  void AdvanceFeed(const Command& command) {
     DetectShots();
     const float period = debug_.actual_frequency_hz > 0
         ? 1.0f / debug_.actual_frequency_hz : INFINITY;
@@ -579,15 +596,14 @@ class Shoot final {
       if (debug_.shots_remaining != UINT16_MAX) --debug_.shots_remaining;
     }
     if (debug_.shots_remaining == 0) debug_.running_state = RunningState::kReady;
-    return Status::kOk;
   }
 
-  bool UpdateJam() {
+  void UpdateJam() {
     if (!config_.jam_detection_enabled || config_.jam_current_threshold_a <= 0 ||
         debug_.running_state == RunningState::kIdle) {
       jam_state_ = JamState::kNormal;
       debug_.jam_state = jam_state_;
-      return true;
+      return;
     }
     const float current = fabsf(feedback_.trigger.current_a);
     if (jam_state_ == JamState::kNormal && current > config_.jam_current_threshold_a) {
@@ -603,7 +619,6 @@ class Shoot final {
       }
     }
     debug_.jam_state = jam_state_;
-    return true;
   }
 
   bool StageFriction(bool enabled) {
@@ -614,7 +629,7 @@ class Shoot final {
       MrPidStep step = MrPid_Update(&friction_pid_[i], target, raw, 0, dt_s_);
       if (!step.valid) return false;
       const float torque = ApplyFilter(friction_output_[i], step.output);
-      if (!StageTorque(*devices_.friction[i], torque)) return false;
+      if (!StageTorque(i, torque)) return false;
     }
     return true;
   }
@@ -631,25 +646,53 @@ class Shoot final {
         debug_.trigger_position_output_rad_s, velocity, 0, dt_s_);
     if (!velocity_step.valid) return false;
     debug_.trigger_torque_output_nm = ApplyFilter(trigger_output_, velocity_step.output);
-    return StageTorque(*devices_.trigger, debug_.trigger_torque_output_nm);
+    return StageTorque(config_.friction_count, debug_.trigger_torque_output_nm);
   }
 
-  static bool StageTorque(MotorDevice& device, float torque) {
+  bool StageTorque(std::size_t i, float torque) {
+    auto& device = *At(i);
     if (!Finite(torque) || device.SetTorque(torque) != DEVICE_OK ||
-        device.CommitCommand() != DEVICE_OK) return false;
+        device.CommitCommand() != DEVICE_OK) {
+      feedback_.health.fault_mask |= 1u << i;
+      return false;
+    }
+    feedback_.health.submitted_mask |= 1u << i;
     return true;
   }
 
   Status DeviceFailure() {
-    ClearPending();
+    ReleaseMotors();
     lifecycle_ = Lifecycle::kFault;
-    debug_.running_state = RunningState::kIdle;
-    debug_.shots_remaining = 0;
     return Status::kDeviceError;
   }
   void ClearPending() {
-    for (std::size_t i = 0; i < config_.friction_count + 1; ++i)
-      if (At(i)) At(i)->ClearPendingCommand();
+    for (std::size_t i = 0; i <= config_.friction_count; ++i)
+      if (feedback_.health.registered_mask & (1u << i)) At(i)->ClearPendingCommand();
+    feedback_.health.submitted_mask = 0;
+  }
+  void ResetFeed() {
+    debug_.mode = Mode::kSafe;
+    debug_.running_state = RunningState::kIdle;
+    debug_.shots_remaining = 0;
+    debug_.jam_state = jam_state_ = JamState::kNormal;
+    shot_detect_ready_ = shot_drop_pending_ = false;
+    last_fire_ = true;  // 恢复后先松开扳机，再接受下一次上升沿。
+    if (configured_) ResetControllers();
+  }
+  bool ReleaseMotors() {
+    ClearPending();
+    bool ok = true;
+    for (std::size_t i = 0; i <= config_.friction_count; ++i) {
+      if (!(feedback_.health.registered_mask & (1u << i))) continue;
+      if (At(i)->Relax() != DEVICE_OK) {
+        feedback_.health.fault_mask |= 1u << i;
+        ok = false;
+      }
+    }
+    feedback_.health.enabled_mask = 0;
+    feedback_.valid = false;
+    ResetFeed();
+    return ok;
   }
   void ResetControllers() {
     for (std::size_t i = 0; i < config_.friction_count; ++i) {
@@ -686,6 +729,7 @@ class Shoot final {
   std::array<float, kMaxFrictionMotors> friction_velocity_{};
   // 射击模块生命周期状态。
   Lifecycle lifecycle_ = Lifecycle::kUnregistered;
+  bool configured_ = false;  // 注册中途失败时禁止重新使能不完整的控制器。
   // 当前卡弹检测/恢复阶段。
   JamState jam_state_ = JamState::kNormal;
   // 当前时间、控制周期、上次发射时间和卡弹计时起点。

@@ -26,6 +26,7 @@ class MotorProtocol<MotorKind::DM, Model> {
   int8_t ClearFault();
   int8_t Register();
   int8_t Enable();
+  int8_t ProbeFeedback();
   int8_t Disable();
   int8_t Relax();
   int8_t SetZero();
@@ -53,6 +54,8 @@ class MotorProtocol<MotorKind::DM, Model> {
   DmFeedback feedback_{};
   uint32_t last_sequence_ = 0U;
   uint32_t last_feedback_tick_ = 0U;
+  uint32_t last_probe_ms_ = 0, last_enable_ms_ = 0;
+  bool probed_ = false, enable_requested_ = false;
   bool enable_confirmed_by_feedback_ = false;
   bool have_feedback_ = false;
   bool registered_ = false;

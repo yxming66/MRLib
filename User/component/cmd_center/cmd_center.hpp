@@ -9,6 +9,7 @@
 #include <new>
 #include <type_traits>
 #include <utility>
+#include "component/cmd_center/output_status.hpp"
 
 namespace cmd {
 
@@ -149,39 +150,31 @@ struct RouteSpec {
   Builder builder{};
   Condition condition{};
   PriorityRule priority_rule{};
+  uint32_t route_id = 0;
+
+  auto id(uint32_t value) const {
+    auto next = *this;
+    next.route_id = value;
+    return next;
+  }
 
   template <typename NewCondition>
   auto when(NewCondition condition_value = NewCondition{}) const {
-    RouteSpec<Builder, NewCondition, PriorityRule, Locked, Inputs...> next{};
-    next.builder = builder;
-    next.condition = condition_value;
-    next.priority_rule = priority_rule;
-    return next;
+    return RouteSpec<Builder, NewCondition, PriorityRule, Locked, Inputs...>{
+        builder, condition_value, priority_rule, route_id};
   }
 
-  auto priority(Priority value) const {
-    RouteSpec<Builder, Condition, FixedPriority, Locked, Inputs...> next{};
-    next.builder = builder;
-    next.condition = condition;
-    next.priority_rule = FixedPriority{value};
-    return next;
-  }
+  auto priority(Priority value) const { return priority(FixedPriority{value}); }
 
   template <typename NewPriorityRule>
   auto priority(NewPriorityRule rule) const {
-    RouteSpec<Builder, Condition, NewPriorityRule, Locked, Inputs...> next{};
-    next.builder = builder;
-    next.condition = condition;
-    next.priority_rule = rule;
-    return next;
+    return RouteSpec<Builder, Condition, NewPriorityRule, Locked, Inputs...>{
+        builder, condition, rule, route_id};
   }
 
   auto lock() const {
-    RouteSpec<Builder, Condition, PriorityRule, true, Inputs...> next{};
-    next.builder = builder;
-    next.condition = condition;
-    next.priority_rule = priority_rule;
-    return next;
+    return RouteSpec<Builder, Condition, PriorityRule, true, Inputs...>{
+        builder, condition, priority_rule, route_id};
   }
 };
 
@@ -224,13 +217,14 @@ auto from() {
 template <typename Cmd>
 struct Candidate {
   Cmd command{};
-  const char* source = nullptr;
+  const char* source = nullptr;  // 兼容旧类型；多输入路由用 route_id 标识。
   Priority priority = Priority::Disabled;
   bool valid = false;
   bool locked = false;
   uint32_t sequence = 0;
   uint32_t age_ms = 0;
   bool timestamp_valid = false;
+  uint32_t route_id = 0;
 };
 
 class Context {
@@ -335,6 +329,7 @@ class InputSlot final : public IInputSlot {
 
 template <typename Cmd>
 struct IRoute {
+  uint32_t id = 0;
   virtual bool run(Context& ctx, Candidate<Cmd>& candidate) = 0;
 
  protected:
@@ -369,7 +364,7 @@ class RouteModel<Cmd, RouteSpec<Builder, Condition, PriorityRule, Locked, Inputs
     }
 
     candidate.command = command;
-    candidate.source = nullptr;
+    candidate.route_id = this->id;
     candidate.priority = priority;
     candidate.valid = true;
     candidate.locked = Locked;
@@ -448,7 +443,8 @@ struct IOutputSlot {
   const char* name = nullptr;
 
   virtual void update(Context& ctx) = 0;
-  virtual void force_safe(Context& ctx) = 0;
+  OutputStatus status{};
+  virtual void force_safe(Context& ctx, Reason reason) = 0;
   virtual bool publish(Context& ctx) = 0;
 
  protected:
@@ -494,6 +490,9 @@ class OutputSlot final : public IOutputSlot {
     if (route_count_ >= MaxRoutesPerOutput) {
       return false;
     }
+    if (!route->id) route->id = static_cast<uint32_t>(route_count_ + 1);
+    for (size_t i = 0; i < route_count_; ++i)
+      if (routes_[i]->id == route->id) return false;
     routes_[route_count_++] = route;
     return true;
   }
@@ -505,6 +504,8 @@ class OutputSlot final : public IOutputSlot {
   const Cmd& command() const { return command_; }
 
   void update(Context& ctx) override {
+    status = {};
+    status.generated_ms = ctx.now_ms();
     Candidate<Cmd> winner{};
     bool conflict = false;
 
@@ -535,39 +536,35 @@ class OutputSlot final : public IOutputSlot {
     }
 
     if (winner.valid && !(conflict && arbitration_.tie_break == TieBreak::RejectConflict)) {
+      status.decision = Decision::Selected;
+      status.route_id = winner.route_id;
+      status.timestamp_valid = winner.timestamp_valid;
+      if (winner.timestamp_valid) status.source_received_ms = ctx.now_ms() - winner.age_ms;
       command_ = winner.command;
-      last_command_ = command_;
       last_winner_sequence_ = winner.sequence;
       has_last_command_ = true;
       return;
     }
 
-    if (hold_ != nullptr && hold_->build(ctx, command_)) {
-      last_command_ = command_;
-      has_last_command_ = true;
+    const auto reason = winner.valid ? Reason::Conflict : Reason::NoCandidate;
+    if (hold_ && hold_->build(ctx, command_)) {
+      status.decision = Decision::Hold;
+      status.reason = reason;
       return;
     }
-
-    if (safe_ != nullptr && safe_->build(ctx, command_)) {
-      last_command_ = command_;
-      has_last_command_ = true;
-      return;
-    }
-
-    command_ = Cmd{};
-    last_command_ = command_;
-    has_last_command_ = true;
+    force_safe(ctx, reason);
   }
 
-  void force_safe(Context& ctx) override {
-    if (safe_ != nullptr && safe_->build(ctx, command_)) {
-      last_command_ = command_;
-      has_last_command_ = true;
-      return;
+  void force_safe(Context& ctx, Reason reason) override {
+    status = {};
+    status.generated_ms = ctx.now_ms();
+    status.reason = reason;
+    if (safe_ && safe_->build(ctx, command_)) {
+      status.decision = Decision::Safe;
+    } else {
+      status.decision = Decision::Default;
+      command_ = Cmd{};
     }
-    command_ = Cmd{};
-    last_command_ = command_;
-    has_last_command_ = true;
   }
 
   bool publish(Context& ctx) override {
@@ -618,7 +615,6 @@ class OutputSlot final : public IOutputSlot {
   ISafe<Cmd>* hold_ = nullptr;
   HighestPriority arbitration_{};
   Cmd command_{};
-  Cmd last_command_{};
   uint32_t last_winner_sequence_ = 0;
   bool has_last_command_ = false;
 };
@@ -731,6 +727,7 @@ class Center {
         return;
       }
       auto* route = center_.template make_route<Cmd>(spec);
+      if (route) route->id = spec.route_id;
       if (route == nullptr || !output_->add_route(route)) {
         center_.overflow_ = true;
       }
@@ -774,6 +771,7 @@ class Center {
   GlobalRef global() { return GlobalRef(*this); }
 
   Center& tick(uint32_t now_ms) {
+    publish_ok_ = false;
     const float dt_s =
         last_now_ms_valid_ ? static_cast<float>(now_ms - last_now_ms_) * 0.001f : 0.0f;
     last_now_ms_ = now_ms;
@@ -794,7 +792,7 @@ class Center {
 
     for (size_t i = 0; i < output_count_; ++i) {
       if (force_safe) {
-        outputs_[i]->force_safe(context_);
+        outputs_[i]->force_safe(context_, overflow_ ? Reason::ConfigurationError : Reason::GlobalStop);
       } else {
         outputs_[i]->update(context_);
       }
@@ -805,11 +803,18 @@ class Center {
   Center& publish() {
     publish_ok_ = true;
     for (size_t i = 0; i < output_count_; ++i) {
-      if (!outputs_[i]->publish(context_)) publish_ok_ = false;
+      auto& output = *outputs_[i];
+      output.status.publish_ok = output.publish(context_);
+      output.status.published = true;
+      if (!output.status.publish_ok) publish_ok_ = false;
     }
     return *this;
   }
 
+  // 按输出注册顺序查询，返回值只读，有效期与 Center 一致；跨任务应复制快照。
+  const OutputStatus* output_status(size_t index) const {
+    return index < output_count_ ? &outputs_[index]->status : nullptr;
+  }
   bool last_publish_ok() const { return publish_ok_; }
   bool overflowed() const { return overflow_; }
   Context& context() { return context_; }

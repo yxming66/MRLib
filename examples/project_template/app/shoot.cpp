@@ -1,3 +1,4 @@
+#include "board/task_stack.h"
 #ifndef MRLIB_APP_SHOOT_TASK
 #define MRLIB_APP_SHOOT_TASK 1
 #endif
@@ -6,6 +7,7 @@
 #include <cmath>
 
 #include "app/robot_config.hpp"
+#include "board/bindings.hpp"
 #include "bsp/adapters/can_port.hpp"
 #include "bsp/can.h"
 #include "bsp/time.h"
@@ -107,12 +109,7 @@ class ShootApplication final {
   bool Init() {
     if (init_attempted_) return init_ok_;
     init_attempted_ = true;
-    if (BSP_CAN_FindEndpoint(params::shoot::kCanEndpoint) == BSP_CAN_ERR) {
-      PublishFailure(Status::kDeviceError);
-      return false;
-    }
-    const int8_t can_init = BSP_CAN_Init();
-    if (can_init != BSP_OK && can_init != BSP_ERR_INITED) {
+    if (BSP_CAN_FindEndpoint(board::bindings::kShootCan) == BSP_CAN_ERR) {
       PublishFailure(Status::kDeviceError);
       return false;
     }
@@ -127,7 +124,6 @@ class ShootApplication final {
   }
 
   bool Step(float dt_s) {
-    bus_.BeginCycle();
     const uint32_t now = BSP_TIME_Get_ms();
     Mailbox input{};
     taskENTER_CRITICAL();
@@ -144,21 +140,31 @@ class ShootApplication final {
         params::shoot::kHeatDataTimeoutMs) heat = input.heat;
     (void)shoot_.SetHeatData(heat);
 
-    Status status = Status::kOk;
-    if (!enabled_) {
-      status = shoot_.Enable(now);
-      enabled_ = status == Status::kOk;
+    // Enable 内部已经读过一轮反馈。正常等待首帧时保持任务和总线周期运行。
+    const bool authorized = command.ready && command.mode != Mode::kSafe;
+    const bool active_cycle = authorized || enabled_;
+    if (active_cycle) bus_.BeginCycle();
+    Status status;
+    if (!authorized) {
+      status = enabled_ ? shoot_.Disable() : shoot_.PollFeedback(now);
+      enabled_ = false;
+    } else {
+      status = enabled_ ? shoot_.UpdateFeedback(now) : shoot_.Enable(now);
+      if (status == Status::kOk) {
+        enabled_ = true;
+        status = shoot_.Update(dt_s, now, command);
+      }
     }
-    if (enabled_) {
-      if (status == Status::kOk) status = shoot_.UpdateFeedback(now);
-      if (status == Status::kOk) status = shoot_.Update(dt_s, now, command);
-    }
-    const int8_t flush = bus_.Flush();
-    if (flush != DEVICE_OK && status == Status::kOk) status = Status::kDeviceError;
+    const int8_t flush = active_cycle ? bus_.Flush() : DEVICE_OK;
 
     const auto& feedback = shoot_.feedback();
     const auto& module_debug = shoot_.debug();
     taskENTER_CRITICAL();
+    g_shoot_debug.status = status;
+    g_shoot_debug.health = feedback.health;
+    g_shoot_debug.flush_attempted = active_cycle;
+    g_shoot_debug.flush_result = flush;
+    ++g_shoot_debug.heartbeat;
     g_shoot_debug.mode = command.mode;
     g_shoot_debug.ready = command.ready;
     g_shoot_debug.fire = command.fire;
@@ -170,22 +176,35 @@ class ShootApplication final {
     g_shoot_debug.trigger_target_position_rad = module_debug.trigger_target_position_rad;
     g_shoot_debug.trigger_feedback_position_rad = feedback.trigger.position_rad;
     taskEXIT_CRITICAL();
-    return true;
+    return flush == DEVICE_OK && (status == Status::kOk || status == Status::kStaleFeedback);
   }
 
   void OnTaskFault() {
-    // Preserve the last controller values for debugger inspection.
+    int8_t stop_result = DEVICE_ERR;
+    if (init_ok_) {
+      // 上个周期可能已封帧。先清零全部槽位，再允许 Relax 暂存，最后统一发送。
+      bus_.BeginCycle();
+      (void)shoot_.Disable();
+      stop_result = bus_.Flush();
+      enabled_ = false;
+    }
+    taskENTER_CRITICAL();
+    g_shoot_debug.fault = true;
+    g_shoot_debug.stop_attempted = init_ok_;
+    g_shoot_debug.stop_flush_result = stop_result;
+    g_shoot_debug.ready = g_shoot_debug.fire = false;
+    taskEXIT_CRITICAL();
   }
 
  private:
   void PublishFailure(Status status) {
-    (void)status;
     taskENTER_CRITICAL();
-    g_shoot_debug = {};
+    g_shoot_debug.status = status;
+    g_shoot_debug.health = shoot_.feedback().health;
     taskEXIT_CRITICAL();
   }
 
-  mr::board::BspCanPort port_{BSP_CAN_FindEndpoint(params::shoot::kCanEndpoint),
+  mr::board::BspCanPort port_{BSP_CAN_FindEndpoint(board::bindings::kShootCan),
                               BSP_TIME_Get_ms};
   RmCommandBus bus_{port_};
   RmM3508Motor left_{MotorConfig(port_, bus_, params::shoot::kFrictionLeftCanId,
@@ -245,12 +264,12 @@ bool CreateShootTask() {
   static ShootApplication application;
   static mr::task::PeriodicTask task;
   static StaticTask_t control;
-  alignas(8) static StackType_t stack[params::shoot::kStackBytes / sizeof(StackType_t)];
+  static BOARD_TASK_STACK StackType_t stack[params::shoot::kStackBytes / sizeof(StackType_t)];
   static_assert(params::shoot::kPeriodMs > 0 && params::shoot::kPeriodMs <= UINT32_MAX / 1000u);
   static_assert(params::shoot::kStackBytes % 8u == 0);
   const mr::task::PeriodicTaskConfig config{
       "Task_Shoot", params::shoot::kPeriodMs * 1000u,
-      params::shoot::kStackBytes, osPriorityNormal, true};
+      params::shoot::kStackBytes, osPriorityNormal, false};
   const mr::task::TaskHooks hooks{
       &application,
       [](void* context) { return static_cast<ShootApplication*>(context)->Init(); },

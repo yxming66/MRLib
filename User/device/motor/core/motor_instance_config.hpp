@@ -41,6 +41,9 @@ struct MotorInstanceConfig<MotorKind::DM> {
   float mit_position_range_rad = 12.56637f;
   float mit_velocity_range_rad_s = 30.0f;
   float mit_torque_range_nm = 0.0f;
+  // 单位 ms；等待应答时限制探测与使能请求频率，0 表示每次调用都尝试。
+  uint32_t probe_interval_ms = 2;
+  uint32_t enable_retry_ms = 10;
 };
 
 template <>

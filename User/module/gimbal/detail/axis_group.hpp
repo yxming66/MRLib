@@ -11,6 +11,8 @@ namespace mr::module::gimbal::detail {
 template <std::size_t AxisCount>
 class AxisGroup final {
  public:
+  static_assert(AxisCount > 0 && AxisCount < 32);
+  static constexpr uint32_t kAll = (1u << AxisCount) - 1u;
   using Angles = std::array<float, AxisCount>;
   using Command = AxisCommand<AxisCount>;
   AxisGroup() = default;
@@ -32,34 +34,40 @@ class AxisGroup final {
         if (config.axes[i] == config.axes[j]) return Status::kInvalidConfiguration;
     }
     config_ = config;
-    bool any_registered = false;
     for (std::size_t i = 0; i < AxisCount; ++i) {
       const int8_t result = config_.axes[i]->Register();
       if (result == DEVICE_OK) {
         registered_[i] = true;
+        feedback_.health.registered_mask |= 1u << i;
         ++registered_count_;
-        any_registered = true;
       } else if (!config_.continue_on_axis_failure) {
-        registered_[i] = true;  // Register may have partially claimed the failed device.
-        ++registered_count_;
-        return Fault(Status::kDeviceError, result);
+        // 注册失败可能来自 CAN 地址冲突，不能向未取得所有权的轴发失能帧。
+        return AxisFault(i, Status::kDeviceError, result);
       }
     }
-    registration_complete_ = registered_count_ == AxisCount;
-    if (!any_registered && !config_.continue_on_axis_failure) return Fault(Status::kDeviceError, DEVICE_ERR);
+    feedback_.health.fault_mask = kAll & ~feedback_.health.registered_mask;
+    if (!registered_count_) return Fault(Status::kDeviceError, DEVICE_ERR);
     lifecycle_ = Lifecycle::kReady;
     return Status::kOk;
+  }
+
+  // Ready 状态只采样，允许项目显式请求应答帧，永不自动使能。
+  Status PollFeedback(bool allow_probe) {
+    if (lifecycle_ != Lifecycle::kReady) return Status::kInvalidState;
+    return ReadFeedback(false, true, allow_probe);
   }
 
   Status Enable() {
     if (lifecycle_ != Lifecycle::kReady && lifecycle_ != Lifecycle::kEnabled)
       return Status::kInvalidState;
     const Status result = ReadFeedback();
-    if (result != Status::kOk && !config_.continue_on_axis_failure) return result;
+    if (result != Status::kOk) return result;
     for (std::size_t i = 0; i < AxisCount; ++i) {
-      if (!registered_[i] || !axis_feedback_valid_[i]) continue;
-      if (config_.axes[i]->Enable() == DEVICE_OK) enabled_[i] = true;
-      else HandleAxisFailure(i);
+      if (!registered_[i] || !(feedback_.health.valid_mask & (1u << i))) continue;
+      const auto ret = config_.axes[i]->Enable();
+      if (ret == DEVICE_OK) enabled_[i] = true;
+      else if (!config_.continue_on_axis_failure) return AxisFault(i, Status::kDeviceError, ret);
+      else HandleAxisFailure(i, ret);
     }
     command_ = {};
     command_.position_rad = ClampAngles(feedback_.angles);
@@ -70,12 +78,18 @@ class AxisGroup final {
   Status Disable() {
     if (lifecycle_ == Lifecycle::kUninitialized) return Status::kInvalidState;
     ClearPending();
-    feedback_.valid = false;
+    feedback_ = {};
+    waiting_mask_ = recovered_mask_ = 0;
+    feedback_.health.registered_mask = RegisteredMask();
     command_ = {};
-    last_relax_error_ = Relax();
-    if (last_relax_error_ != DEVICE_OK && !config_.continue_on_axis_failure)
-      return Fault(Status::kDeviceError, last_relax_error_);
-    if (!registration_complete_ && !config_.continue_on_axis_failure)
+    // Fault 已经撤销输出。应用回到 Ready 时只重试上次未成功的停机操作。
+    if (lifecycle_ != Lifecycle::kFault || last_relax_error_ != DEVICE_OK)
+      last_relax_error_ = Relax();
+    if (last_relax_error_ != DEVICE_OK) {
+      lifecycle_ = Lifecycle::kFault;
+      return Status::kDeviceError;
+    }
+    if (!registered_count_ || (registered_count_ != AxisCount && !config_.continue_on_axis_failure))
       return Status::kInvalidState;
     lifecycle_ = Lifecycle::kReady;
     return Status::kOk;
@@ -107,66 +121,46 @@ class AxisGroup final {
       return Fault(Status::kInvalidArgument, DEVICE_ERR);
     Angles bounded = ClampAngles(target);
     for (std::size_t i = 0; i < AxisCount; ++i) {
-      if (!config_.limits[i].cyclic || !axis_feedback_valid_[i] ||
+      if (!config_.limits[i].cyclic || !(feedback_.health.valid_mask & (1u << i)) ||
           !Finite(feedback_.angles[i]))
         continue;
       bounded[i] = feedback_.angles[i] +
           component::math::angle_error(target[i], feedback_.angles[i]);
     }
-    Angles applied_velocity = velocity;
-    if (!config_.continue_on_axis_failure) {
-      for (std::size_t i = 0; i < AxisCount; ++i) {
-        const auto& gains = config_.gains[i];
-        float& target_velocity = applied_velocity[i];
-        if (!config_.limits[i].cyclic &&
-            ((bounded[i] <= config_.limits[i].min_rad && target_velocity < 0.0f) ||
-             (bounded[i] >= config_.limits[i].max_rad && target_velocity > 0.0f)))
-          target_velocity = 0.0f;
-        const int8_t result = config_.axes[i]->SetMIT(
-            bounded[i], target_velocity, gains.kp, gains.kd, 0.0f);
-        if (result != DEVICE_OK) return Fault(Status::kDeviceError, result);
-      }
-      for (auto* axis : config_.axes) {
-        const int8_t result = axis->CommitCommand();
-        if (result != DEVICE_OK) return Fault(Status::kDeviceError, result);
-      }
-      command_.position_rad = bounded;
-      command_.velocity_rad_s = applied_velocity;
-      command_.acceleration_rad_s2 = acceleration;
-      feedback_.valid = false;
-      return Status::kOk;
-    }
-    bool any_output = false;
+    // 先准备全部可用轴，再统一提交。严格模式下任一准备失败都不会写出部分目标。
+    auto& health = feedback_.health;
+    if (!config_.continue_on_axis_failure && !health.ready(kAll)) return Status::kOk;
+    Command next{bounded, velocity, acceleration};
+    uint32_t staged = 0;
     for (std::size_t i = 0; i < AxisCount; ++i) {
-      if (!registered_[i] || !enabled_[i] || !axis_feedback_valid_[i]) continue;
+      const uint32_t bit = 1u << i;
+      if (!health.ready(bit)) continue;
+      const auto& limits = config_.limits[i];
+      float& rate = next.velocity_rad_s[i];
+      if (!limits.cyclic && ((bounded[i] <= limits.min_rad && rate < 0.0f) ||
+                            (bounded[i] >= limits.max_rad && rate > 0.0f))) rate = 0;
       const auto& gains = config_.gains[i];
-      float& target_velocity = applied_velocity[i];
-      if (!config_.limits[i].cyclic &&
-          ((bounded[i] <= config_.limits[i].min_rad && target_velocity < 0.0f) ||
-           (bounded[i] >= config_.limits[i].max_rad && target_velocity > 0.0f)))
-        target_velocity = 0.0f;
-      const int8_t result = config_.axes[i]->SetMIT(
-          bounded[i], target_velocity, gains.kp, gains.kd, 0.0f);
-      if (result != DEVICE_OK) {
-        if (!config_.continue_on_axis_failure) return Fault(Status::kDeviceError, result);
-        HandleAxisFailure(i);
-        continue;
-      }
-      const int8_t commit_result = config_.axes[i]->CommitCommand();
-      if (commit_result != DEVICE_OK) {
-        if (!config_.continue_on_axis_failure) return Fault(Status::kDeviceError, commit_result);
-        HandleAxisFailure(i);
-        continue;
-      }
-      any_output = true;
+      const auto result = config_.axes[i]->SetMIT(bounded[i], rate, gains.kp, gains.kd, 0.0f);
+      if (result == DEVICE_OK) staged |= bit;
+      else if (!config_.continue_on_axis_failure) return AxisFault(i, Status::kDeviceError, result);
+      else HandleAxisFailure(i, result);
     }
-    command_.position_rad = bounded;
-    command_.velocity_rad_s = applied_velocity;
-    command_.acceleration_rad_s2 = acceleration;
-    feedback_.valid = any_output || config_.continue_on_axis_failure;
+    for (std::size_t i = 0; i < AxisCount; ++i) {
+      const uint32_t bit = 1u << i;
+      if (!(staged & bit)) continue;
+      const auto result = config_.axes[i]->CommitCommand();
+      if (result == DEVICE_OK) {
+        health.submitted_mask |= bit;
+        command_.position_rad[i] = next.position_rad[i];
+        command_.velocity_rad_s[i] = next.velocity_rad_s[i];
+        command_.acceleration_rad_s2[i] = next.acceleration_rad_s2[i];
+      } else if (!config_.continue_on_axis_failure) return AxisFault(i, Status::kDeviceError, result);
+      else HandleAxisFailure(i, result);
+    }
     return Status::kOk;
   }
 
+  uint32_t recovered_mask() const { return recovered_mask_; }
   Lifecycle lifecycle() const { return lifecycle_; }
   const AxisFeedback<AxisCount>& feedback() const { return feedback_; }
   const Command& command() const { return command_; }
@@ -176,59 +170,102 @@ class AxisGroup final {
  private:
   static bool Finite(float value) { return component::math::is_finite_scalar(value); }
 
-  void HandleAxisFailure(std::size_t index) {
-    axis_feedback_valid_[index] = false;
-    enabled_[index] = false;
-    config_.axes[index]->ClearPendingCommand();
-    if (config_.continue_on_axis_failure) {
-      // Keep an isolated DM motor's response stream alive without applying torque.
-      if (config_.axes[index]->SetMIT(0.0f, 0.0f, 0.0f, 0.0f, 0.0f) == DEVICE_OK)
-        (void)config_.axes[index]->CommitCommand();
-    } else {
-      (void)config_.axes[index]->Relax();
+  uint32_t RegisteredMask() const {
+    uint32_t mask = 0;
+    for (std::size_t i = 0; i < AxisCount; ++i)
+      if (registered_[i]) mask |= 1u << i;
+    return mask;
+  }
+
+  Status AxisFault(std::size_t i, Status status, int8_t error) {
+    feedback_.health.fault_mask |= 1u << i;
+    return Fault(status, error);
+  }
+
+  void HandleAxisFailure(std::size_t i, int8_t error) {
+    last_device_error_ = error;
+    feedback_.health.fault_mask |= 1u << i;
+    feedback_.health.enabled_mask &= ~(1u << i);
+    enabled_[i] = false;
+    auto& motor = *config_.axes[i];
+    motor.ClearPendingCommand();
+    Probe(i);
+  }
+
+  void Probe(std::size_t i) {
+    const auto result = config_.axes[i]->ProbeFeedback();
+    if (result != DEVICE_OK && result != DEVICE_ERR_UNSUPPORTED) {
+      last_device_error_ = result;
+      feedback_.health.fault_mask |= 1u << i;
     }
   }
 
-  Status ReadFeedback(bool require_enabled = false) {
+  Status ReadFeedback(bool require_enabled = false, bool polling = false, bool allow_probe = false) {
+    const auto previous_faults = feedback_.health.fault_mask | waiting_mask_;
+    waiting_mask_ = recovered_mask_ = 0;
     feedback_ = {};
-    bool any_valid = false;
+    auto& health = feedback_.health;
+    health.registered_mask = RegisteredMask();
+    health.fault_mask = kAll & ~health.registered_mask;
+    int8_t first_error = DEVICE_OK;
+    // 先采完整组再决定是否允许使能，避免首轴故障掩盖后续轴的实际状态。
     for (std::size_t i = 0; i < AxisCount; ++i) {
       if (!registered_[i]) continue;
-      const int8_t result = config_.axes[i]->Update();
-      const auto state = config_.axes[i]->GetState();
-      feedback_.axes[i] = state;
-      const bool valid_feedback = result == DEVICE_OK && state.online && state.feedback_valid &&
-          state.position_valid && !state.protocol_fault && Finite(state.position_rad) &&
-          Finite(state.velocity_rad_s) && Finite(state.torque_nm);
-      bool valid = valid_feedback;
-      bool awaiting_enable_ack = false;
-      if (valid && require_enabled &&
-          state.protocol_state != mr::motor::MotorProtocolState::Enabled) {
-        if (config_.axes[i]->Enable() == DEVICE_OK) {
-          enabled_[i] = true;
-          awaiting_enable_ack = true;
-        } else {
-          HandleAxisFailure(i);
-        }
-        valid = false;  // Wait for the enable acknowledgement before using this axis.
-      }
-      axis_feedback_valid_[i] = valid;
+      const uint32_t bit = 1u << i;
+      auto& motor = *config_.axes[i];
+      const auto result = motor.Update();
+      feedback_.axes[i] = motor.GetState();
+      const auto& state = feedback_.axes[i];
+      if (polling && allow_probe) Probe(i);
+      if (state.online) health.online_mask |= bit;
+      const bool valid = result == DEVICE_OK && state.online && state.feedback_valid &&
+          state.position_valid && !state.protocol_fault && !state.temperature_limit_latched &&
+          Finite(state.position_rad) && Finite(state.velocity_rad_s) && Finite(state.torque_nm);
       if (!valid) {
-        if (!config_.continue_on_axis_failure)
-          return Fault(Status::kInvalidFeedback, result == DEVICE_OK ? DEVICE_ERR : result);
-        if (!awaiting_enable_ack) HandleAxisFailure(i);
+        const auto error = static_cast<int8_t>(result == DEVICE_OK ? DEVICE_ERR : result);
+        if (first_error == DEVICE_OK) first_error = error;
+        health.fault_mask |= bit;
+        if (!polling && config_.continue_on_axis_failure) HandleAxisFailure(i, error);
         continue;
       }
-      if (!enabled_[i] && lifecycle_ == Lifecycle::kEnabled) {
-        if (config_.axes[i]->Enable() == DEVICE_OK) enabled_[i] = true;
-        else { HandleAxisFailure(i); continue; }
-      }
+      health.valid_mask |= bit;
       feedback_.angles[i] = state.position_rad;
-      any_valid = true;
     }
-    feedback_.valid = any_valid || config_.continue_on_axis_failure;
-    return config_.continue_on_axis_failure || any_valid
-        ? Status::kOk : Fault(Status::kInvalidFeedback, DEVICE_ERR);
+    feedback_.valid = health.valid_mask == kAll;
+    if (polling) return feedback_.valid ? Status::kOk : Status::kInvalidFeedback;
+    if (!feedback_.valid && !config_.continue_on_axis_failure)
+      return Fault(Status::kInvalidFeedback, first_error);
+    if (!require_enabled) return Status::kOk;
+    const Status status = ConfirmEnable();
+    recovered_mask_ = previous_faults & health.enabled_mask;
+    return status;
+  }
+
+  Status ConfirmEnable() {
+    auto& health = feedback_.health;
+    for (std::size_t i = 0; i < AxisCount; ++i) {
+      const uint32_t bit = 1u << i;
+      if (!(health.valid_mask & bit)) continue;
+      const bool confirmed = feedback_.axes[i].protocol_state == motor::MotorProtocolState::Enabled;
+      if (!enabled_[i] || !confirmed) {
+        const auto ret = config_.axes[i]->Enable();
+        if (ret != DEVICE_OK) {
+          if (!config_.continue_on_axis_failure) return AxisFault(i, Status::kDeviceError, ret);
+          HandleAxisFailure(i, ret);
+          continue;
+        }
+        enabled_[i] = true;
+      }
+      if (confirmed) health.enabled_mask |= bit;
+      else waiting_mask_ |= bit;
+    }
+    // 严格模式等待整组时没有控制帧。已确认的应答式电机也需要维持反馈。
+    if (waiting_mask_) {
+      const auto probe_mask = config_.continue_on_axis_failure ? waiting_mask_ : kAll;
+      for (std::size_t i = 0; i < AxisCount; ++i)
+        if (probe_mask & (1u << i)) Probe(i);
+    }
+    return Status::kOk;
   }
 
   void ClearPending() {
@@ -242,6 +279,7 @@ class AxisGroup final {
       if (!registered_[i]) continue;
       const int8_t next = config_.axes[i]->Relax();
       enabled_[i] = false;
+      if (next != DEVICE_OK) feedback_.health.fault_mask |= 1u << i;
       if (result == DEVICE_OK) result = next;
     }
     return result;
@@ -250,7 +288,7 @@ class AxisGroup final {
   Status Fault(Status status, int8_t error) {
     lifecycle_ = Lifecycle::kFault;
     last_device_error_ = error;
-    feedback_.valid = false;
+    feedback_.health.enabled_mask = 0;
     ClearPending();
     last_relax_error_ = Relax();
     return status;
@@ -267,10 +305,10 @@ class AxisGroup final {
   // 每根轴分别记录注册、使能和反馈是否有效。
   std::array<bool, AxisCount> registered_{};
   std::array<bool, AxisCount> enabled_{};
-  std::array<bool, AxisCount> axis_feedback_valid_{};
-  // 已注册轴数量及全部轴是否都完成注册。
+  uint32_t waiting_mask_ = 0;    // 已请求使能但尚无回执。
+  uint32_t recovered_mask_ = 0;  // 本周期重新上线，需要重新捕获目标。
+  // 已注册轴数量；区分无可用设备和允许降级的部分注册。
   std::size_t registered_count_ = 0;
-  bool registration_complete_ = false;
   // 最近一次设备调用和释放输出时返回的错误码。
   int8_t last_device_error_ = DEVICE_OK;
   int8_t last_relax_error_ = DEVICE_OK;

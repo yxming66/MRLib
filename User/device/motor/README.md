@@ -6,7 +6,15 @@
 
 RM/DM/LZ 配置有 `feedback_timeout_ms`（默认 20），端口 NowMs 与接收时间戳必须来自同一个单调毫秒时钟。重复 latest 帧或暂空队列不会刷新接收时间，也不会提前判离线；超过原帧龄或读帧错误才失效。时间回绕按无符号差处理；使用间隔和超时须小于半个 uint32 范围。软件调用 Update 成功可能是仍有效的缓存，不代表收到新帧，检查 sequence/timestamp 区分。
 
+## DM 应答与使能
+
+先 `Register()`，再周期 `Update()`。允许应答探测时调用 `ProbeFeedback()`，它发送零刚度、零阻尼和零前馈力矩的 MIT 帧，不会调用 `Enable()`。已暂存其他命令时拒绝探测；若发送探测失败，不保留该帧。非 DM 设备默认返回 `DEVICE_ERR_UNSUPPORTED`。显式 `Relax()` 对 DM 是失能命令，不能用探测代替停机。
+
+`probe_interval_ms` 默认 2，`enable_retry_ms` 默认 10，均基于端口毫秒时钟，0 表示不节流。命中限频时函数可以返回成功而不发帧；`Enable()` 成功也只代表请求已处理。检查新鲜反馈中的 `protocol_state == MotorProtocolState::Enabled` 再提交正常目标。设备掉线或读取失败撤销确认，格式错误的帧不刷新缓存年龄。云台使用者见[轴组的调用顺序](../../module/gimbal/README.md)。
+
 ## RM 周期发送
+
+`BspCanPort` 用 BSP 端点判定 RM 总线所有权，同一端点即使包装了不同对象，第二个总线也不能再注册另一个帧组。最后一个槽位释放后归还所有权。注册、释放和总线调度均需串行。
 
 每个物理端口只装配一个 `RmCommandBus`，先构造端口与 bus，再构造电机，全部位于同一控制上下文。电机不可复制/移动。电机生命周期必须短于 bus，bus 短于端口。
 

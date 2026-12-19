@@ -21,7 +21,7 @@ int Board_RegisterFdcanEndpoints(void) {
 }
 ```
 
-Board_ConfigureMotorBusFilters 由项目定义。完整可编译实现见 examples/h7_integration/board/fdcan_endpoints.c。
+Board_ConfigureMotorBusFilters 由项目定义。完整可编译实现见 examples/project_template/board/fdcan_endpoints.c。
 
 登记表复制到容量为 3 的固定数组；名称字符串和 HAL 句柄须长期有效。只允许启动期成功登记一次，不支持运行期换绑。BSP_FDCAN_1/2/3（以及 BSP_CAN_1/2/3）表示登记顺序的槽位，不再表示物理 FDCAN 编号。推荐在登记后通过 BSP_CAN_FindEndpoint("motor_bus") 选择，并检查查找结果。不要在 main 之前的全局构造中缓存查找结果；H7 示例采用函数内 static，仍为固定存储。
 

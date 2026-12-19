@@ -43,6 +43,11 @@ class BspCanPort final : public motor::CanPort {
     return BSP_CAN_TransmitExtDataFrame(bus_, &native);
   }
  private:
+  // 同一个 BSP 端点不能被两个适配器各自提交一组 RM 帧。登记/释放需串行执行。
+  const void*& RmBusOwner() override {
+    return Valid() ? rm_owners_[bus_] : CanPort::RmBusOwner();
+  }
+  inline static const void* rm_owners_[BSP_CAN_NUM]{};
   bool Valid() const { return static_cast<unsigned>(bus_) < BSP_CAN_NUM && clock_; }
   // The legacy BSP has a process-wide parser registry. These pure callbacks
   // have static lifetime; register only during single-threaded board assembly.

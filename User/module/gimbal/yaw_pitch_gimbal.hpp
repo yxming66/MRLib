@@ -13,6 +13,8 @@ class YawPitchGimbal final {
   struct Target { float yaw_rad = 0.0f; float pitch_rad = 0.0f; };
 
   Status Register(const Config& config);
+  // 未使能时更新反馈；只在允许发送零增益 MIT 探测帧时传 true。
+  Status PollFeedback(bool allow_probe = false) { return joints_.PollFeedback(allow_probe); }
   Status Enable();
   Status Disable();
   Status SetMode(Mode mode);
@@ -29,8 +31,6 @@ class YawPitchGimbal final {
   int8_t last_relax_error() const { return joints_.last_relax_error(); }
 
  private:
-  Status UpdateNormal(float dt_s);
-
   // 两个关节的通用电机管理、反馈和输出提交。
   detail::AxisGroup<2> joints_{};
   // 外部请求的 yaw/pitch 位置目标。

@@ -41,7 +41,7 @@ typedef struct {
 
 typedef uint32_t (*BSP_CAN_IdParser_t)(uint32_t, BSP_CAN_FrameType_t);
 
-enum { BSP_OK = 0, BSP_ERR = -1, BSP_ERR_NO_DEV = -2, BSP_ERR_NULL = -3 };
+enum { BSP_OK = 0, BSP_ERR = -1, BSP_ERR_NO_DEV = -2, BSP_ERR_NULL = -3, BSP_ERR_TIMEOUT = -5 };
 
 int8_t BSP_CAN_RegisterLatestId(BSP_CAN_t bus, uint32_t id);
 int8_t BSP_CAN_RegisterId(BSP_CAN_t bus, uint32_t id, uint8_t queue_size);

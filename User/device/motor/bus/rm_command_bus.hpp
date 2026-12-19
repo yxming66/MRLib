@@ -9,17 +9,22 @@ namespace mr::motor {
 class RmCommandBus final {
  public:
   explicit RmCommandBus(CanPort& port) : transport_(&port) {}
-  ~RmCommandBus() { transport_.port()->ReleaseEndpoints(this); }
+  ~RmCommandBus() {
+    transport_.port()->ReleaseEndpoints(this);
+    ReleaseBus();
+  }
   RmCommandBus(const RmCommandBus&) = delete;
   RmCommandBus& operator=(const RmCommandBus&) = delete;
   CanPort* port() const { return transport_.port(); }
   bool CanRegister(const RmCommandAddress& address) const {
-    return Valid(address) && !slots_[Index(address)].owner;
+    const auto owner = port()->RmBusOwner();
+    return (!owner || owner == this) && Valid(address) && !slots_[Index(address)].owner;
   }
   int8_t Register(const RmCommandAddress& address, const void* owner, MotorState& state) {
     if (!owner || !CanRegister(address)) return DEVICE_ERR;
-    const uint32_t key = GroupId(static_cast<size_t>(address.group));
-    if (!transport_.port()->ClaimEndpoints(this, &key, 1)) return DEVICE_ERR;
+    const uint32_t group = GroupId(static_cast<size_t>(address.group));
+    if (!port()->ClaimEndpoints(this, &group, 1)) return DEVICE_ERR;
+    port()->RmBusOwner() = this;
     auto& slot = slots_[Index(address)];
     slot.owner = owner;
     slot.state = &state;
@@ -33,6 +38,8 @@ class RmCommandBus final {
       for (size_t i = 0; i < 4; ++i) used = used || slots_[group * 4 + i].owner;
       if (!used) transport_.port()->ReleaseEndpoint(this, GroupId(group));
     }
+    for (const auto& slot : slots_) if (slot.owner) return;
+    ReleaseBus();
   }
   void BeginCycle() {
     open_ = true;
@@ -46,7 +53,7 @@ class RmCommandBus final {
     }
   }
   int8_t Stage(const void* owner, int16_t raw, bool relax) {
-    if (!open_ || sealed_) return DEVICE_ERR;
+    if (!owner || !open_ || sealed_) return DEVICE_ERR;
     for (auto& slot : slots_)
       if (slot.owner == owner) {
         slot.raw = static_cast<uint16_t>(raw);
@@ -59,11 +66,13 @@ class RmCommandBus final {
     return DEVICE_ERR_NO_DEV;
   }
   bool Pending(const void* owner) const {
+    if (!owner) return false;
     for (const auto& slot : slots_)
       if (slot.owner == owner) return slot.state->command_pending;
     return false;
   }
   void Cancel(const void* owner) {
+    if (!owner) return;
     for (auto& slot : slots_)
       if (slot.owner == owner) {
         slot.raw = 0;
@@ -111,6 +120,10 @@ class RmCommandBus final {
   }
 
  private:
+  void ReleaseBus() {
+    auto& owner = port()->RmBusOwner();
+    if (owner == this) owner = nullptr;
+  }
   int8_t FlushGroup(size_t group) {
     bool used = false;
     CanFrame frame{};

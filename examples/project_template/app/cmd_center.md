@@ -47,6 +47,21 @@ if (!app::InitCommandCenter(bindings)) return false;
 
 输入适配器检查在线、原始时间戳和有限数值；online=false 时该输入不能产生候选。Auto 下 NUC 超时或未绑定读取回调，期望模式仍为 Auto，实际来源变成 None，输出禁用零命令，不自动回退手动。
 
+## 实际获胜路由
+
+在同一输出内用非零 `.id()` 标识来源，例如 `cmd::from<NucInput, BuildAutoChassis>().id(static_cast<uint32_t>(CommandSource::kNuc))`。未指定时按声明顺序从 1 编号。同一输出内编号冲突会锁存配置错误，跨输出可以复用编号。需要长期稳定的编号时给每条路由显式命名。
+
+```cpp
+center_.tick(now_ms).publish();
+if (const auto* result = center_.output_status(0)) {
+  status.arbitration = *result;  // 复制本次快照；下一次 tick 会改写槽内状态。
+}
+```
+
+按输出声明顺序从 0 查询，越界返回空指针。`decision` 表示 Selected、Hold、Safe 或 Default，`reason` 解释无候选、冲突、全局停机或配置错误。`route_id == 0` 表示无胜者。只有 `published && publish_ok` 才能确认接收函数成功。`KeepLastWinner` 仅用于平局决胜，不会重放旧命令。
+
+`timestamp_valid` 为真时才使用 `source_received_ms`；多个必需输入取最旧样本。例：NUC 在 100 ms 收到一帧，超时为 50 ms，151 ms 的 tick 不会把这帧重新变新。`generated_ms` 记录本轮决策时刻。调用中心的任务独占这些对象，其他任务读取同步发布的值副本。
+
 ## 映射和时间戳
 
 DR16 死区 0.05。普通手动：右 Y → vx，右 X 取反 → vy，左 X 取反 → wz；最大值为 1.5 m/s、1.5 m/s、4 rad/s。符号须按实际坐标校验。

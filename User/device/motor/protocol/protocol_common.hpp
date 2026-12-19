@@ -63,7 +63,7 @@ struct TransmissionMapper : mr::component::math::TransmissionRatioMapper {
 
 using RotorPositionTracker = mr::component::math::CyclicPositionTracker;
 
-enum class FeedbackRead { kNew, kNoNew, kInvalid };
+enum class FeedbackRead { kNew, kNoNew, kInvalid, kReadError };
 inline bool ValidInstall(const MotorInstallSpec& install) {
     return mr::component::math::is_positive_scalar(install.external_ratio);
 }

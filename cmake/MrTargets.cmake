@@ -14,6 +14,14 @@ add_library(mr::component_math ALIAS mr_component_math)
 target_include_directories(mr_component_math INTERFACE "${CMAKE_CURRENT_LIST_DIR}/../User")
 target_compile_features(mr_component_math INTERFACE c_std_11 cxx_std_17)
 
+# 可单独选择的调试组件，不引入 HAL、RTOS、传输或后台线程。
+foreach(name IN ITEMS system_analysis monitor parameter)
+    add_library(mr_component_${name} INTERFACE)
+    add_library(mr::component_${name} ALIAS mr_component_${name})
+    target_include_directories(mr_component_${name} INTERFACE "${CMAKE_CURRENT_LIST_DIR}/../User")
+    target_compile_features(mr_component_${name} INTERFACE cxx_std_17)
+endforeach()
+
 add_library(mr_component_filter INTERFACE)
 add_library(mr::component_filter ALIAS mr_component_filter)
 target_include_directories(mr_component_filter INTERFACE "${CMAKE_CURRENT_LIST_DIR}/../User")
@@ -42,6 +50,10 @@ add_library(mr::robotics_chassis ALIAS mr_robotics_chassis)
 target_include_directories(mr_robotics_chassis INTERFACE "${CMAKE_CURRENT_LIST_DIR}/../User")
 target_compile_features(mr_robotics_chassis INTERFACE cxx_std_17)
 
+
+add_library(mr_module_attitude STATIC EXCLUDE_FROM_ALL "${CMAKE_CURRENT_LIST_DIR}/../User/component/ahrs.c")
+add_library(mr::module_attitude ALIAS mr_module_attitude)
+target_link_libraries(mr_module_attitude PUBLIC mr_component_math)
 
 add_library(mr_module_chassis INTERFACE)
 add_library(mr::module_chassis ALIAS mr_module_chassis)

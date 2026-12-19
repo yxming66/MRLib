@@ -34,13 +34,9 @@ Status YawPitchGimbal::SetTarget(const Target& target) {
 Status YawPitchGimbal::Update(float dt_s) {
   const Status result = joints_.BeginUpdate(dt_s);
   if (result != Status::kOk) return result;
-  switch (mode_) {
-    case Mode::kNormal: return UpdateNormal(dt_s);
-  }
-  return Status::kInvalidState;
-}
-
-Status YawPitchGimbal::UpdateNormal(float /*dt_s*/) {
+  // 断线前的目标不能在恢复首帧直接重放。
+  if (joints_.recovered_mask() & 1u) target_.yaw_rad = feedback().angles[0];
+  if (joints_.recovered_mask() & 2u) target_.pitch_rad = feedback().angles[1];
   return joints_.WriteOutput({target_.yaw_rad, target_.pitch_rad});
 }
 

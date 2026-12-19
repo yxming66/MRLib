@@ -19,6 +19,9 @@ int main() {
   l.dlc=8; l.data[0]=0x80; l.data[2]=0x80; l.data[4]=0x80; l.sequence=1; l.timestamp_ms=100;
   port.Push(l);
   assert(dm.Update()==0 && lz.Update()==0 && dm_state.position_valid && lz_state.position_valid);
+  assert(dm_state.protocol_state == MotorProtocolState::Enabled);
+  port.fail_send = true;
+  assert(dm.Disable() != DEVICE_OK && dm_state.protocol_state == MotorProtocolState::Enabled);
   port.now=120;
   assert(dm.Update()==0 && lz.Update()==0); // Same latest / empty queue within timeout.
   assert(dm_state.last_feedback_tick==100 && lz_state.last_feedback_tick==100);

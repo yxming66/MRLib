@@ -5,6 +5,7 @@
 
 #include "device/device.h"
 #include "bsp/adapters/can_port.hpp"
+#include "device/motor/bus/rm_command_bus.hpp"
 #include "device/motor/protocol/dm_protocol.hpp"
 #include "device/motor/protocol/lz_protocol.hpp"
 
@@ -69,8 +70,9 @@ void TestDmCommandValidationAndDisableStatus() {
   Expect(g_fake_buses[BSP_CAN_1].latest_id == 0x201U,
          "DM should register the configured feedback identifier");
   Expect(protocol.Enable() == BSP_OK &&
-             state.protocol_state == mr::motor::MotorProtocolState::Enabled,
-         "DM should report enabled only after a successful enable frame");
+             state.protocol_state == mr::motor::MotorProtocolState::Registered &&
+             g_fake_buses[BSP_CAN_1].standard_transmit_count == 1U,
+         "DM enable request must wait for feedback confirmation");
 
   Expect(protocol.SetMIT(0.2f, 0.3f, 20.0f, 1.0f, 2.0f) == DEVICE_OK,
          "valid DM MIT command should be staged");
@@ -91,7 +93,7 @@ void TestDmCommandValidationAndDisableStatus() {
   g_fake_buses[BSP_CAN_1].fail_next_standard = true;
   Expect(protocol.Disable() == BSP_ERR,
          "DM disable send failure should be returned to the caller");
-  Expect(state.protocol_state == mr::motor::MotorProtocolState::Enabled,
+  Expect(state.protocol_state == mr::motor::MotorProtocolState::Registered,
          "DM should retain its prior state when disable transmission fails");
   Expect(protocol.Disable() == BSP_OK &&
              state.protocol_state == mr::motor::MotorProtocolState::Disabled,
@@ -232,7 +234,21 @@ int8_t BSP_CAN_TransmitExtDataFrame(BSP_CAN_t bus,
 
 }  // extern "C"
 
+void TestPhysicalPortClaim() {
+  using namespace mr::motor;
+  mr::board::BspCanPort alias{BSP_CAN_1, ClockMs};
+  RmCommandBus first(g_ports[0]), second(alias), independent(g_ports[1]);
+  MotorState a, b, c;
+  const RmCommandAddress addr{0x1ff, RmCommandGroup::k1ff, 1};
+  Expect(first.Register({0x200, RmCommandGroup::k200, 0}, &a, a) == DEVICE_OK, "first bus");
+  Expect(second.Register(addr, &b, b) != DEVICE_OK, "two wrappers share a physical endpoint");
+  Expect(independent.Register(addr, &c, c) == DEVICE_OK, "another physical endpoint is independent");
+  first.Release(&a);
+  Expect(second.Register(addr, &b, b) == DEVICE_OK, "last slot releases ownership");
+}
+
 int main() {
+  TestPhysicalPortClaim();
   TestDmCommandValidationAndDisableStatus();
   TestDmInvalidAddressRejectedBeforeRegistration();
   TestLzValidationCommitAndRelaxStatus();

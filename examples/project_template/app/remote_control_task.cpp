@@ -1,3 +1,4 @@
+#include "board/task_stack.h"
 #ifndef MRLIB_APP_REMOTE_TASK
 #define MRLIB_APP_REMOTE_TASK 1
 #endif
@@ -10,8 +11,7 @@
 
 namespace app {
 namespace {
-alignas(8) __attribute__((section(".ram_d1")))
-StackType_t g_remote_control_stack[params::remote::kStackBytes / sizeof(StackType_t)];
+BOARD_TASK_STACK StackType_t g_remote_control_stack[params::remote::kStackBytes / sizeof(StackType_t)];
 }
 
 #ifdef APP_DEBUG_REMOTE_TASK

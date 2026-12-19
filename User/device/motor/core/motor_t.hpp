@@ -57,6 +57,13 @@ public:
         }
         return protocol_.Enable();
     }
+    int8_t ProbeFeedback() override {
+        if constexpr (Kind == MotorKind::DM) {
+            if (state_.temperature_limit_latched) return DEVICE_ERR;
+            return protocol_.ProbeFeedback();
+        }
+        return DEVICE_ERR_UNSUPPORTED;
+    }
     int8_t Disable() { return protocol_.Disable(); }
     int8_t Relax() override { return protocol_.Relax(); }
     int8_t ClearFault() {

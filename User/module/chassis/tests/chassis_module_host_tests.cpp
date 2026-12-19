@@ -192,6 +192,8 @@ void TestFeedbackTimestampFreshness() {
          "feedback older than the configured timeout should be rejected");
   Expect(chassis.state() == ChassisState::kFault,
          "stale feedback should fault and relax the chassis");
+  Expect(chassis.feedback().health.fault_mask == 15 && chassis.feedback().health.enabled_mask == 0,
+         "the fault snapshot should identify every stale wheel after cleanup");
   for (const auto& wheel : storage) {
     Expect(!wheel.enabled,
            "stale feedback fault handling should relax every wheel");
@@ -242,6 +244,9 @@ void TestContinueWhenOneChassisWheelFeedbackIsLost() {
   storage[1].feedback_ok = false;
   Expect(chassis.UpdateFeedback() == ChassisStatus::kOk,
          "one missing wheel sample should not fault configured partial mode");
+  Expect(!chassis.feedback().valid && chassis.feedback().substituted_mask == 2 &&
+             chassis.feedback().health.valid_mask == 13 && chassis.feedback().health.fault_mask == 2,
+         "a substituted speed must not look like a measured body velocity");
   Expect(!chassis.feedback().wheels[1].online,
          "the missing wheel should remain visible as offline");
   Expect(chassis.SetCommand({0.5f, 0.2f, 0.1f}) == ChassisStatus::kOk &&
@@ -253,6 +258,36 @@ void TestContinueWhenOneChassisWheelFeedbackIsLost() {
          "partial-feedback wheel commands should commit");
   Expect(chassis.state() == ChassisState::kEnabled,
          "one missing wheel sample should leave the chassis enabled");
+}
+
+void TestFaultRecoveryBoundaries() {
+  std::array<FakeMotor, Chassis::kWheelCount> wheels{};
+  std::array<IMotor*, Chassis::kWheelCount> devices{};
+  for (std::size_t i = 0; i < devices.size(); ++i) devices[i] = &wheels[i];
+  auto config = MakeConfig(ChassisModel::kMecanum);
+  Chassis chassis;
+  wheels[2].register_ok = false;
+  Expect(chassis.Register(config, devices) == ChassisStatus::kDeviceError &&
+             chassis.Relax() == ChassisStatus::kDeviceError &&
+             chassis.Enable() == ChassisStatus::kInvalidState,
+         "relax must not turn failed strict registration into a partial enable");
+  wheels[2].register_ok = true;
+  Expect(chassis.Register(config, devices) == ChassisStatus::kOk &&
+             chassis.Enable() == ChassisStatus::kOk && chassis.UpdateFeedback(0) == ChassisStatus::kOk,
+         "full registration after correcting a binding should succeed");
+  wheels[0].feedback_ok = false;
+  wheels[3].state.position_rad = 1.25f;
+  Expect(chassis.UpdateFeedback(1) == ChassisStatus::kInvalidFeedback &&
+             !chassis.feedback().valid && chassis.feedback().health.valid_mask == 14 &&
+             chassis.feedback().wheels[3].position_rad == 1.25f,
+         "strict feedback failure should retain the other measured wheels with their mask");
+  config.continue_on_wheel_feedback_loss = true;
+  Expect(chassis.Register(config, devices) == ChassisStatus::kOk &&
+             chassis.Enable() == ChassisStatus::kOk, "degraded setup");
+  wheels[2].commit_ok = false;
+  Expect(chassis.Relax() == ChassisStatus::kDeviceError &&
+             chassis.feedback().health.fault_mask == 4 && chassis.state() == ChassisState::kFault,
+         "degraded operation must not mask a failed stop");
 }
 
 void TestInvalidFeedbackTimeoutRejected() {
@@ -361,6 +396,7 @@ int main() {
   TestFeedbackTimestampWraparound();
   TestContinueWhenOneChassisWheelFeedbackIsLost();
   TestInvalidFeedbackTimeoutRejected();
+  TestFaultRecoveryBoundaries();
   TestWheelSpeedPlanner();
   TestWheelPositionHoldStrategy();
   if (failures != 0) {

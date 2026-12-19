@@ -41,6 +41,16 @@ SetPitch2TransitionControl 时，pitch2 在过渡期间追踪外部目标，目�
 反向收折都重新调平。Folded 时忽略全部运动输入。Target.pitch1_rad 字段保留用于
 完整关节目标结构及限位检查，实际 pitch1 输出始终由所选姿态决定。
 
+## 反馈、使能与故障
+
+`Register` 成功后进入 Ready。在这个状态下按周期调用 `PollFeedback()` 只读；使用应答式 DM 且项目允许时，`PollFeedback(true)` 附带限频的零刚度、零阻尼、零前馈 MIT 探测，不发使能帧。缺少反馈返回 `kInvalidFeedback`，仍可继续轮询。只有取得控制权后才调用 `Enable()`，随后周期调用 `Update()` 等待协议确认。`Enable()` 返回成功表示请求成功，不代表已经提交位置目标。
+
+`feedback().health` 的 bit 0、1、2 对应 yaw、pitch1、pitch2（两轴时 bit 1 是 pitch）。`valid` 要求全轴测量有效；`ready(mask)` 还要求指定轴获得使能并且无故障。`submitted_mask` 是本周期提交成功的轴，`command()` 未提交的轴可能仍是历史值。
+
+- 默认严格模式先采全组，任一测量失效则停机；等待某轴使能确认时整组保持探测，不提交正常控制。进入 Fault 后先 `Disable()`，检查返回值，再按项目策略重新授权。
+- `continue_on_axis_failure = true` 时正常轴可继续。工作姿态需要两个 pitch 同时就绪，折叠还需要 yaw。缺少必需反馈时清空稳定计时并暂停联动；恢复时重新捕获实际角度和规划过渡。全部注册失败仍拒绝启动。
+- `SetTargetAcceleration()` 保存轨迹信息；MIT 实际使用位置、速度、增益和前馈力矩，不直接传送加速度。
+
 ## 使用示例
 
 ```cpp
@@ -61,6 +71,7 @@ config.settle_time_s = 0.1f;
 // 实际代码检查所有返回值。
 gimbal.Register(config);
 gimbal.SetMode(Gimbal::Mode::kLowFire);
+// 在 Ready 下每周期等待 PollFeedback(allow_probe) 成功，有授权后调用一次：
 gimbal.Enable();
 // 周期调用；展开完成后再从当前 command().position_rad[2] 接入 pitch2 目标。
 gimbal.Update(0.002f);
@@ -73,7 +84,7 @@ Register 检查三轴零位、低/高位的 pitch1 和 pitch2 补偿均在各自
 
 Enable 读取反馈、使能执行器并捕获当前位置，随后 Update 执行过渡与输出。
 SetMode 可在 Ready/Enabled 调用，重复设置同一模式不重启过渡；SetTarget 仅在
-Enabled 使用，检查全部关节角是否有限且在行程内。Update 自行读取、暂存并提交
+Enabled 使用，拒绝非有限角度，有限角度按行程裁剪。Update 自行读取、暂存并提交
 MIT 输出；总线多帧提交不是原子操作。Disable 清理过渡状态并释放执行器。
 
 标定时保存折叠零点，模块不发送 SetZero。没有 IMU 时保持的是相对底座水平，

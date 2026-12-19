@@ -12,6 +12,7 @@ bool IsFiniteCommand(float value) { return mr::component::math::is_finite_scalar
 bool IsValidAddress(const CanTransport& transport,
                     const MotorInstanceConfig<MotorKind::DM>& config) {
   return transport.is_valid() && FeedbackTimeoutValid(config.feedback_timeout_ms) &&
+         config.probe_interval_ms <= INT32_MAX && config.enable_retry_ms <= INT32_MAX &&
          config.master_id <= 0x7ffU && config.can_id > 0 && config.can_id <= (0x7ffU - 0x300U) &&
          mr::component::math::is_positive_scalar(config.mit_position_range_rad) &&
          mr::component::math::is_finite_scalar(2 * config.mit_position_range_rad) &&
@@ -69,7 +70,8 @@ FeedbackRead MotorProtocol<MotorKind::DM, M>::Decode(DmFeedback& f) {
   CanFrame x{};
   const auto result = transport_.ReadLatest(config_.master_id, &x);
   if (result == kCanNoFrame) return FeedbackRead::kNoNew;
-  if (result != DEVICE_OK || x.dlc != 8 || x.format != CanFrame::Format::Standard ||
+  if (result != DEVICE_OK) return FeedbackRead::kReadError;
+  if (x.dlc != 8 || x.format != CanFrame::Format::Standard ||
       x.id != config_.master_id ||
       !IsFreshFeedback(transport_.NowMs(), x.timestamp_ms, config_.feedback_timeout_ms))
     return FeedbackRead::kInvalid;
@@ -110,6 +112,7 @@ void MotorProtocol<MotorKind::DM, M>::RefreshState(const DmFeedback& f) {
   state_.protocol_fault = (f.status >= 8U && f.status <= 14U) ? (1UL << (f.status - 8U)) : 0U;
   enable_confirmed_by_feedback_ =
       f.status == static_cast<uint8_t>(DmErrorStatus::Enabled);
+  if (enable_confirmed_by_feedback_) enable_requested_ = false;
   state_.protocol_state = state_.protocol_fault ? MotorProtocolState::Fault
                                                 : (enable_confirmed_by_feedback_
                                                        ? MotorProtocolState::Enabled
@@ -119,22 +122,47 @@ template <MotorModel M>
 int8_t MotorProtocol<MotorKind::DM, M>::Update() {
   DmFeedback f{};
   const auto result = Decode(f);
-  if (result == FeedbackRead::kNoNew)
-    return KeepFeedbackUntilTimeout(state_, transport_.NowMs(), config_.feedback_timeout_ms);
-  if (result == FeedbackRead::kInvalid)
-    return KeepFeedbackUntilTimeout(state_, transport_.NowMs(), config_.feedback_timeout_ms);
+  // 没有新帧或收到坏帧不刷新原时间戳；驱动读取失败则立即撤销反馈。
+  if (result == FeedbackRead::kReadError) {
+    if (state_.online) ++state_.feedback_lost_count;
+    MarkFeedbackUnavailable(state_);
+    enable_confirmed_by_feedback_ = false;
+    return DEVICE_ERR_NO_DEV;
+  }
+  if (result != FeedbackRead::kNew) {
+    const auto status = KeepFeedbackUntilTimeout(state_, transport_.NowMs(), config_.feedback_timeout_ms);
+    if (status != DEVICE_OK) enable_confirmed_by_feedback_ = false;
+    return status;
+  }
   feedback_ = f;
   RefreshState(f);
   return DEVICE_OK;
 }
 template <MotorModel M>
 int8_t MotorProtocol<MotorKind::DM, M>::Send(const CanFrame& f) const {
-  return transport_.SendStandard(f);
+  return registered_ ? transport_.SendStandard(f) : DEVICE_ERR_NO_DEV;
+}
+template <MotorModel M>
+int8_t MotorProtocol<MotorKind::DM, M>::ProbeFeedback() {
+  // 不覆盖已有命令。探测失败也不能把探测帧留给后续控制周期提交。
+  if (!registered_ || HasPendingCommand()) return DEVICE_ERR;
+  const auto now = transport_.NowMs();
+  if (probed_ && now - last_probe_ms_ < config_.probe_interval_ms) return DEVICE_OK;
+  probed_ = true;
+  last_probe_ms_ = now;
+  const auto staged = SetMIT(0, 0, 0, 0, 0);
+  if (staged != DEVICE_OK) return staged;
+  const auto sent = CommitCommand();
+  if (sent != DEVICE_OK) ClearPendingCommand();
+  return sent;
 }
 template <MotorModel M>
 int8_t MotorProtocol<MotorKind::DM, M>::Enable() {
-  if (enable_confirmed_by_feedback_)
-    return DEVICE_OK;
+  if (!registered_ || state_.protocol_fault) return DEVICE_ERR;
+  const auto now = transport_.NowMs();
+  if (enable_confirmed_by_feedback_ && state_.feedback_valid &&
+      IsFreshFeedback(now, state_.last_feedback_tick, config_.feedback_timeout_ms)) return DEVICE_OK;
+  if (enable_requested_ && now - last_enable_ms_ < config_.enable_retry_ms) return DEVICE_OK;
   CanFrame frame{};
   frame.id = config_.can_id;
   frame.dlc = 8U;
@@ -142,15 +170,17 @@ int8_t MotorProtocol<MotorKind::DM, M>::Enable() {
     byte = 0xffU;
   }
   frame.data[7] = 0xfcU;
-  return Send(frame);
+  const auto result = Send(frame);
+  if (result == DEVICE_OK) {
+    enable_requested_ = true;
+    last_enable_ms_ = now;
+  }
+  return result;
 }
 
 template <MotorModel M>
 int8_t MotorProtocol<MotorKind::DM, M>::Disable() {
   ClearPendingCommand();
-  enable_confirmed_by_feedback_ = false;
-  state_.protocol_state = MotorProtocolState::Disabled;
-  MarkFeedbackUnavailable(state_);
   CanFrame frame{};
   frame.id = config_.can_id;
   frame.dlc = 8U;
@@ -158,7 +188,14 @@ int8_t MotorProtocol<MotorKind::DM, M>::Disable() {
     byte = 0xffU;
   }
   frame.data[7] = 0xfdU;
-  return Send(frame);
+  enable_requested_ = false;
+  const auto result = Send(frame);
+  if (result == DEVICE_OK) {
+    enable_confirmed_by_feedback_ = false;
+    state_.protocol_state = MotorProtocolState::Disabled;
+    MarkFeedbackUnavailable(state_);
+  }
+  return result;
 }
 
 template <MotorModel M>
@@ -175,6 +212,7 @@ int8_t MotorProtocol<MotorKind::DM, M>::SetZero() {
   const int8_t r = Send(f);
   if (r == DEVICE_OK) {
     ClearPendingCommand();
+    enable_confirmed_by_feedback_ = enable_requested_ = false;
     tracker_.Reset();
     ResetZeroedState(state_);
   }

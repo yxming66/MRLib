@@ -5,9 +5,9 @@
 
 #include "device/motor/bus/rm_command_bus.hpp"
 #include "device/motor/motor.hpp"
-#include "rm_chassis_cycle.hpp"
+#include "app/rm_chassis_cycle.hpp"
 #include "support/fake_can_port.hpp"
-#include "../../examples/h7_integration/app/motor_config.hpp"
+#include "app/chassis_assembly.hpp"
 
 using namespace mr::motor;
 namespace {
@@ -37,6 +37,39 @@ CanFrame DmFeedback(uint32_t id, uint32_t seq = 1) {
   f.data[6] = 25;
   f.data[7] = 25;
   return f;
+}
+void TestDmProbeAndAck() {
+  FakeCanPort port;
+  MotorInstanceConfig<MotorKind::DM> c{};
+  c.port = &port;
+  c.can_id = 1;
+  c.master_id = 0x301;
+  DmJ4310V1_2Motor m(c);
+  assert(m.ProbeFeedback() != DEVICE_OK && port.sent.empty());
+  assert(m.Register() == DEVICE_OK);
+  port.now = UINT32_MAX;
+  assert(m.ProbeFeedback() == DEVICE_OK && port.sent.size() == 1);
+  const auto probe = port.sent.front();
+  assert(probe.id == 1 && probe.dlc == 8 && !(probe.data[3] & 15) && !probe.data[4]);
+  assert(!probe.data[5] && !(probe.data[6] & 0xf0));
+  assert(std::abs(int(((probe.data[6] & 15) << 8) | probe.data[7]) - 2048) <= 1);
+  port.now = 0;
+  assert(m.ProbeFeedback() == DEVICE_OK && port.sent.size() == 1);
+  port.now = 1;
+  port.fail_send = true;
+  assert(m.ProbeFeedback() != DEVICE_OK && !m.HasPendingCommand());
+  assert(m.Enable() == DEVICE_OK && port.sent.back().data[7] == 0xfc);
+  assert(m.GetState().protocol_state != MotorProtocolState::Enabled);
+  assert(m.Enable() == DEVICE_OK && port.sent.size() == 2);
+  port.now = 11;
+  assert(m.Enable() == DEVICE_OK && port.sent.size() == 3);
+  auto f = DmFeedback(c.master_id);
+  f.timestamp_ms = port.now;
+  port.Push(f);
+  assert(m.Update() == DEVICE_OK && m.GetState().protocol_state == MotorProtocolState::Enabled);
+  assert(m.SetTorque(1) == DEVICE_OK && m.ProbeFeedback() != DEVICE_OK && m.HasPendingCommand());
+  assert(m.Relax() == DEVICE_OK && !m.HasPendingCommand() && port.sent.back().data[7] == 0xfd);
+  assert(m.Update() != DEVICE_OK && port.sent.size() == 4);
 }
 void TestDmUnits() {
   FakeCanPort port;
@@ -212,6 +245,9 @@ void TestOwnership() {
   r.commands = &second_bus;
   RmM3508Motor duplicate_group(r);
   assert(duplicate_group.Register() != 0);
+  r.id = 0x202;  // A different command group must still share the owner.
+  RmM3508Motor split_group(r);
+  assert(split_group.Register() != 0);
   FakeCanPort other_port;
   c.port = &other_port;
   DmJ4310V1_2Motor same_address_other_bus(c);
@@ -295,24 +331,32 @@ void TestChassisExecution() {
   for (auto byte : port.sent.back().data) assert(byte == 0);
 }
 }  // namespace
+static MotorInstanceConfig<MotorKind::DM> JointConfig(CanPort& port, uint16_t index) {
+  MotorInstanceConfig<MotorKind::DM> config{};
+  config.port = &port;
+  config.can_id = 0x11 + index;
+  config.master_id = 0x321 + index;
+  config.mit_position_range_rad = 12.5f;
+  config.mit_velocity_range_rad_s = 30.f;
+  config.mit_torque_range_nm = 10.f;
+  return config;
+}
 static void TestH7MotorAssembly() {
   FakeCanPort port;
-  RmCommandBus bus(port);
-  RmM3508Motor m0(app::WheelConfig(port, bus, 0x201)), m1(app::WheelConfig(port, bus, 0x202)),
-      m2(app::WheelConfig(port, bus, 0x203)), m3(app::WheelConfig(port, bus, 0x204));
-  assert(m0.Register() == DEVICE_OK && m1.Register() == DEVICE_OK);
-  assert(m2.Register() == DEVICE_OK && m3.Register() == DEVICE_OK);
-  auto old = app::JointConfig(port, 0);
+  app::ChassisAssembly assembly(port);
+  assert(assembly.RegisterFeedback() == DEVICE_OK);
+  auto old = JointConfig(port, 0);
   old.can_id = 1;  // reserves 0x201, already owned by m0.
   DmJ4310V1_2Motor conflict(old);
   assert(conflict.Register() != DEVICE_OK);
-  DmJ4310V1_2Motor d0(app::JointConfig(port, 0)), d1(app::JointConfig(port, 1)),
-      d2(app::JointConfig(port, 2));
+  DmJ4310V1_2Motor d0(JointConfig(port, 0)), d1(JointConfig(port, 1)),
+      d2(JointConfig(port, 2));
   assert(d0.Register() == DEVICE_OK && d1.Register() == DEVICE_OK && d2.Register() == DEVICE_OK);
   assert(port.sent.empty());  // registration never enables a motor.
 }
 int main() {
   TestH7MotorAssembly();
+  TestDmProbeAndAck();
   TestDmUnits();
   TestDmInvalidFeedbackTimeout();
   TestLzUnits();

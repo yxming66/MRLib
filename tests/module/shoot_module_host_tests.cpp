@@ -11,7 +11,7 @@ using namespace mr::module::shoot;
 class FakeMotor final : public MotorDevice {
  public:
   int8_t Register() override { ++register_count; return register_result; }
-  int8_t Enable() override { ++enable_count; return DEVICE_OK; }
+  int8_t Enable() override { ++enable_count; return enable_result; }
   int8_t Update() override { return update_result; }
   mr::motor::MotorState State() const override { return state; }
   int8_t SetTorque(float value) override { torque_command = value; return set_result; }
@@ -31,6 +31,7 @@ class FakeMotor final : public MotorDevice {
   }
 
   mr::motor::MotorState state{};
+  int8_t enable_result = DEVICE_OK;
   int8_t register_result = DEVICE_OK, update_result = DEVICE_OK;
   int8_t set_result = DEVICE_OK, commit_result = DEVICE_OK;
   float peak_torque = 6.0f, max_velocity = 50.0f, current_a = 0.0f;
@@ -123,21 +124,6 @@ void TestIndependentFrictionRpmTargets() {
   assert(std::fabs(b.torque_command - 2.0f) < 1.0e-4f);
 }
 
-void TestIndependentFrictionRpmTargets() {
-  FakeMotor a, b, t;
-  Shoot shoot;
-  auto config = MakeConfig();
-  config.friction_target_rpm = {100.0f, 200.0f};
-  config.friction_pid = Pid(0.01f);
-  a.SetOnline(100); b.SetOnline(100); t.SetOnline(100);
-  assert(shoot.Register(config, MakeDevices(a, b, t)) == Status::kOk);
-  assert(shoot.Enable(100) == Status::kOk);
-  Feed(shoot, a, b, t, 100);
-  assert(shoot.Update(0.002f, 102, {Mode::kContinuous, true, false}) == Status::kOk);
-  assert(std::fabs(a.torque_command - 1.0f) < 1.0e-4f);
-  assert(std::fabs(b.torque_command - 2.0f) < 1.0e-4f);
-}
-
 void TestInvalidMotorLimitsRejected() {
   FakeMotor a, b, t;
   Shoot shoot;
@@ -193,6 +179,30 @@ void TestStaleFeedbackAndDeviceFailure() {
   assert(shoot.Update(0.002f, 122, {Mode::kSingle, true, false}) == Status::kDeviceError);
   assert(shoot.debug().running_state == RunningState::kIdle);
   assert(a.clear_count > 0 && t.clear_count > 0);
+}
+
+void TestFeedbackIsolationAndRearm() {
+  FakeMotor a, b, t;
+  Shoot shoot;
+  b.SetOnline(1); t.SetOnline(1);
+  assert(shoot.Register(MakeConfig(), MakeDevices(a, b, t)) == Status::kOk);
+  assert(shoot.Enable(1) == Status::kStaleFeedback);
+  assert(shoot.feedback().health.valid_mask == 6 && shoot.feedback().health.fault_mask == 1);
+  assert(a.enable_count == 0 && t.enable_count == 0);
+  a.SetOnline(2);
+  b.enable_result = DEVICE_ERR;
+  assert(shoot.Enable(2) == Status::kDeviceError);
+  assert(a.relax_count == 1 && !shoot.feedback().health.enabled_mask);
+  assert(shoot.Disable() == Status::kOk);
+  b.enable_result = DEVICE_OK;
+  assert(shoot.Enable(3) == Status::kOk);
+  assert(shoot.Update(0.002f, 3, {Mode::kContinuous, true, true}) == Status::kOk);
+  assert(shoot.debug().running_state == RunningState::kReady);
+  assert(shoot.feedback().health.submitted_mask == 7);
+  a.state.temperature_limit_latched = true;
+  assert(shoot.UpdateFeedback(4) == Status::kStaleFeedback);
+  assert(!shoot.feedback().health.submitted_mask && shoot.feedback().trigger.online);
+  assert(shoot.debug().running_state == RunningState::kIdle);
 }
 
 void TestSingleShot() {
@@ -272,6 +282,7 @@ int main() {
   TestInvalidMotorLimitsRejected();
   TestFeedStepAndHeatFallback();
   TestStaleFeedbackAndDeviceFailure();
+  TestFeedbackIsolationAndRearm();
   TestSingleShot();
   TestJamRecovery();
   TestMotorAdapterUsesConfiguredOutputAxis();

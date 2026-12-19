@@ -42,6 +42,8 @@ class YawPitchPitchGimbal final {
 
   // 注册三轴及本特化的姿态参数，并验证姿态目标在机械限位内可达。
   Status Register(const Config& config);
+  // 未使能时更新反馈；只在允许发送零增益 MIT 探测帧时传 true。
+  Status PollFeedback(bool allow_probe = false) { return joints_.PollFeedback(allow_probe); }
   // 使能轴组，并从当前反馈建立过渡起点。
   Status Enable();
   // 释放轴组并将状态机重置为非活动阶段。

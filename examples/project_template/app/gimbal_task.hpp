@@ -14,6 +14,7 @@ struct GimbalCommand {
   float target_pitch_rad = 0.0f;
   uint32_t timestamp_ms = 0;
   bool valid = false;
+  bool enabled = false;  // 上电和失联后先交付一次有效的撤权命令。
 };
 
 struct GimbalImuYaw {
@@ -22,13 +23,16 @@ struct GimbalImuYaw {
   bool valid = false;
 };
 
-enum class GimbalTaskMode : uint8_t { kUninitialized, kTracking, kFault };
+enum class GimbalTaskMode : uint8_t { kUninitialized, kTracking, kFault, kWaitingInput, kWaitingFeedback, kWaitingEnable };
 
 struct GimbalTaskStatus {
   GimbalTaskMode mode = GimbalTaskMode::kUninitialized;
   std::array<float, 2> encoder_angles{};
   float imu_base_yaw_rad = 0.0f;
   uint32_t heartbeat = 0;
+  mr::module::ActuatorHealth health{};
+  mr::task::TaskFault fault{};  // 仅在 kFault 下有效。
+  bool release_required = true;
   bool valid = false;
 };
 
@@ -48,6 +52,7 @@ struct GimbalTaskConfig {
   uint32_t imu_timeout_ms = 20;
   float yaw_zero_offset_rad = 0.0f;
   float pitch_rate_rad_s = 0.8f;
+  bool allow_idle_probe = false;
 };
 
 // Static-storage yaw-pit task. Start it from Task_Init after board IO is ready.
@@ -67,8 +72,7 @@ class GimbalTask final {
   const GimbalTaskStatus& status() const { return status_; }
 
  private:
-  bool ReadInputs(uint32_t now_ms);
-  bool Publish();
+  bool Publish(bool stop = false);
 
   mr::module::gimbal::YawPitchGimbal* gimbal_ = nullptr;
   GimbalTaskIo io_{};
@@ -83,4 +87,9 @@ class GimbalTask final {
   bool started_ = false;
 };
 
+// 示例装配：外部命令和底座姿态均使用 BSP_TIME_Get_ms() 同源时间戳。
+bool CreateGimbalTask();
+void SubmitGimbalCommand(const GimbalCommand& command);
+void SubmitGimbalBaseYaw(const GimbalImuYaw& imu);
+GimbalTaskStatus ReadGimbalStatus();
 }  // namespace app

@@ -48,6 +48,8 @@ Status YawPitchPitchGimbal::Disable() {
   const Status result = joints_.Disable();
   stage_ = Stage::kInactive;
   transition_requested_ = false;
+  target_velocity_rad_s_ = {};
+  target_acceleration_rad_s2_ = {};
   return result;
 }
 
@@ -125,6 +127,28 @@ bool YawPitchPitchGimbal::IsLevel() const {
 Status YawPitchPitchGimbal::Update(float dt_s) {
   const Status result = joints_.BeginUpdate(dt_s);
   if (result != Status::kOk) return result;
+  // 调平必须同时知道两个 pitch。折叠还要求 yaw 到位；缺轴时不累计稳定时间。
+  const auto& measured = feedback();
+  const uint32_t required = mode_ == Mode::kFolded ? 0x7u : 0x6u;
+  const auto recovered = joints_.recovered_mask();
+  if (recovered & 1u) {
+    target_.yaw_rad = measured.angles[0];
+    target_velocity_rad_s_[0] = target_acceleration_rad_s2_[0] = 0;
+  }
+  if (recovered & required) {
+    transition_requested_ = true;
+    target_.pitch2_rad = measured.angles[2];
+    target_velocity_rad_s_ = {};
+    target_acceleration_rad_s2_ = {};
+  }
+  if (!measured.health.ready(required)) {
+    transition_requested_ = true;
+    settled_s_ = 0;
+    stage_ = Stage::kInactive;
+    auto hold = measured.angles;
+    if (mode_ != Mode::kFolded && measured.health.ready(1u)) hold[0] = target_.yaw_rad;
+    return joints_.WriteOutput(hold);
+  }
   if (transition_requested_) BeginTransition();
   if (stage_ == Stage::kWorking)
     return joints_.WriteOutput({target_.yaw_rad, PostureAngle(), target_.pitch2_rad},

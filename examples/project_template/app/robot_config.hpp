@@ -4,7 +4,7 @@
 #include "app/app_messages.hpp"
 #include "robotics/chassis/chassis_kinematics.hpp"
 #if defined(MRLIB_APP_IMU_TASK)
-#include "device/imu/imu_sample.h"
+#include "module/attitude/attitude.hpp"
 #endif
 
 // 本工程手写参数，不由生成器管理。长度统一使用米。
@@ -50,7 +50,7 @@ inline constexpr bool kWheelDirectionsConfirmed = false;
 
 static_assert(kWheelRadiusM > 0 && kFrontRearDistanceM > 0 && kLeftRightDistanceM > 0);
 static_assert(kChassisPeriodMs > 0 && kMotorFeedbackTimeoutMs > 0);
-// 可选任务参数由对应 app/*.cpp 在包含本文件前声明功能宏。
+// CMake 在板级目标统一定义功能宏，独立复制 app 时可在包含本文件前定义。
 #if defined(MRLIB_APP_REMOTE_TASK)
 namespace remote {
 inline constexpr uint32_t kStackBytes = 2048;
@@ -62,6 +62,7 @@ static_assert(kStackBytes > 0 && kStackBytes % 8u == 0);
 
 #if defined(MRLIB_APP_IMU_TASK)
 namespace imu {
+inline constexpr auto kAlgorithm = mr::module::attitude::Algorithm::kQuaternionEkf;
 // BMI088 sensor-frame bias, measured while stationary.
 inline constexpr MrVector3 kSavedGyroBiasRadS{0.0f, 0.0f, 0.0f};
 inline constexpr uint32_t kCalibrationSamples = 1500;
@@ -70,7 +71,7 @@ inline constexpr float kStationaryGyroMaxRadS = 0.08f;
 inline constexpr float kStationaryAccelToleranceMps2 = 1.5f;
 inline constexpr float kGravityMps2 = 9.80665f;
 inline constexpr uint32_t kReadWaitTicks = 10;  // 本示例 RTOS tick 为 1 ms。
-inline constexpr uint32_t kStackBytes = 4096;
+inline constexpr uint32_t kStackBytes = 6144;  // QEKF 临时矩阵及中断上下文留量。
 // Sensor coordinates to the robot/gimbal frame; update for the physical mounting.
 inline constexpr std::array<std::array<float, 3>, 3> kRotateImu{{
     std::array<float, 3>{{0.0f, -1.0f, 0.0f}},
@@ -80,11 +81,23 @@ static_assert(kCalibrationSamples > 0 && kStackBytes % 8u == 0);
 }  // namespace imu
 #endif
 
+#if defined(MRLIB_APP_GIMBAL_TASK)
+namespace gimbal {
+inline constexpr uint32_t kPeriodUs = 2000;
+inline constexpr uint32_t kCommandTimeoutMs = 100, kImuTimeoutMs = 20;
+inline constexpr float kYawZeroRad = 0, kPitchRateRadS = 0.8f;
+inline constexpr float kPitchMinRad = -0.4f, kPitchMaxRad = 0.4f;
+inline constexpr bool kAllowProbe = false;  // 确认接线、ID 和 MIT 量程后再启用空闲探测。
+struct Axis { uint16_t master_id, can_id; bool reverse; float ratio, kp, kd; };
+inline constexpr Axis kYaw{0x11, 1, false, 1.0f, 4.0f, 0.2f};
+inline constexpr Axis kPitch{0x12, 2, false, 1.0f, 4.0f, 0.2f};
+}  // namespace gimbal
+#endif
+
 #if defined(MRLIB_APP_SHOOT_TASK)
 namespace shoot {
-inline constexpr char kCanEndpoint[] = "fdcan2";
 inline constexpr uint32_t kPeriodMs = 1;
-inline constexpr uint32_t kStackBytes = 2048;
+inline constexpr uint32_t kStackBytes = 4096;
 inline constexpr uint32_t kFeedbackTimeoutMs = 20;
 inline constexpr uint32_t kCommandTimeoutMs = 100;
 inline constexpr uint32_t kHeatDataTimeoutMs = 500;

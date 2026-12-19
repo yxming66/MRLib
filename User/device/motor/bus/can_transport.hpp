@@ -75,7 +75,13 @@ class CanPort {
       if (claim.owner == owner) claim = {};
   }
 
+ protected:
+  // 不同适配器包装同一物理端点时，覆盖此函数并返回共享的所有者槽。
+  virtual const void*& RmBusOwner() { return rm_owner_; }
+
  private:
+  friend class RmCommandBus;
+  const void* rm_owner_ = nullptr;
   struct Claim {
     const void* owner = nullptr;
     uint32_t key = 0;

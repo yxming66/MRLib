@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "component/math/scalar.hpp"
+#include "module/actuator_health.hpp"
 #include "device/motor/core/motor_interface.hpp"
 
 namespace mr::module::gimbal {
@@ -47,7 +48,8 @@ template <std::size_t AxisCount>
 struct AxisFeedback {
   std::array<float, AxisCount> angles{};
   std::array<motor::MotorState, AxisCount> axes{};
-  bool valid = false;
+  bool valid = false;  // 所有轴的测量均有效；部分运行时查 health.valid_mask。
+  ActuatorHealth health{};
 };
 
 }  // namespace mr::module::gimbal
