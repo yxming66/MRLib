@@ -130,6 +130,8 @@ void TestSphericalWristIk() {
 }  // namespace
 
 void TestVectorProjectionUtilities() {
+  using mr::component::math::vector3f::angle_about_axis;
+  using mr::component::math::fit_periodic_angle;
   using mr::component::math::vector3f::perpendicular_component;
   using mr::component::math::vector3f::project_onto;
   mr::robotics::core::Vec3 vector;
@@ -164,8 +166,6 @@ void TestVectorProjectionUtilities() {
 
 }
 int main() {
-  using mr::component::math::vector3f::angle_about_axis;
-  using mr::component::math::fit_periodic_angle;
   TestVectorProjectionUtilities();
   TestSphericalWristIk();
   JointModel joints[2];
