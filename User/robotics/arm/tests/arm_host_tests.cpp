@@ -1183,6 +1183,26 @@ int main() {
     goal_config.inverse_kinematics.position_tolerance = 2.0e-3f;
     goal_config.inverse_kinematics.orientation_tolerance = 2.0e-3f;
     goal_config.inverse_kinematics.max_iterations = 48;
+    {
+      // 末端位于第二轴轴心，转动第二轴只改变姿态，位置跟踪器无法完成此目标。
+      ArmModel<2> wrist(controller_joints, identity<4>(), identity<4>(), gravity);
+      ArmGoalController<2> rotate(wrist, goal_config);
+      mr::robotics::arm::JointState<2> state{};
+      state.valid = true;
+      rotate.Reset(state);
+      auto q = state.position;
+      q[1][0] = 0.1f;
+      const auto pose = ForwardKinematics(wrist, q);
+      for (int i = 0; i < 200; ++i) {
+        Expect(rotate.SubmitCartesianJogTarget(pose, false), "accept orientation jog");
+        const auto out = rotate.Update(state, 0.004f);
+        Expect(IsOk(out.status) && out.joint_command.valid, "orientation jog output");
+        state.position = out.joint_command.position;
+        state.velocity = out.joint_command.velocity;
+      }
+      Expect(std::fabs(state.position[1][0] - 0.1f) < 0.005f &&
+             std::fabs(state.position[0][0]) < 0.005f, "rotate wrist at fixed XYZ");
+    }
     ArmGoalController<2> goals(controller_model, goal_config);
     mr::robotics::arm::JointState<2> goal_feedback;
     goal_feedback.valid = true;

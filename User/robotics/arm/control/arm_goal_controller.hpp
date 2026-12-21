@@ -170,14 +170,14 @@ class ArmGoalController {
     return SubmitCartesianPoseTarget(target);
   }
 
-  // Streaming Cartesian target for a manual jog. It intentionally uses the
-  // controller's bounded line tracker instead of restarting CartesianPlanner.
-  bool SubmitCartesianJogTarget(const Transform& base_target) {
+  // 平移沿直线跟踪；旋转保留完整位姿，逐拍逆解并限制关节速度与加速度。
+  bool SubmitCartesianJogTarget(const Transform& base_target, bool position_only = true) {
     if (!IsTransformValid(base_target)) {
       goal_status_ = ArmGoalStatus::kInvalidGoal;
       return false;
     }
     SelectMode(ArmGoalMode::kCartesianJog);
+    jog_position_only_ = position_only;
     cartesian_jog_target_ = base_target;
     cartesian_jog_valid_ = true;
     pose_target_ = base_target;
@@ -264,7 +264,7 @@ class ArmGoalController {
           return output;
         }
         return UpdateCartesianTarget(feedback, dt_s, cartesian_jog_target_,
-                                     true, true);
+                                     jog_position_only_, jog_position_only_);
 
       case ArmGoalMode::kJointFollow: {
         JointFollowTask<DoF> task;
@@ -349,6 +349,7 @@ class ArmGoalController {
     task.target = target;
     task.position_only = position_only;
     task.preserve_line = preserve_line;
+    task.streaming = mode_ == ArmGoalMode::kCartesianJog;
     const auto output = UpdateWithTask(feedback, task, dt_s);
     ik_valid_ = output.ik_result_valid;
     if (ik_valid_) ik_joint_target_ = output.ik_joint_target;
@@ -374,6 +375,7 @@ class ArmGoalController {
   bool active_cartesian_valid_ = false;
   Transform cartesian_jog_target_{};
   bool cartesian_jog_valid_ = false;
+  bool jog_position_only_ = true;
   Transform pose_target_{};
   bool pose_target_valid_ = false;
   JointVector<DoF> joint_follow_target_{};
