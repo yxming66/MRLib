@@ -1,0 +1,8 @@
+{
+	"InstallScripts" : 
+	[
+		"D:/STM32Projects_HAL/engineering_hero/libraries/MRLib/build-yaw-boundary/cmake_install.cmake",
+		"D:/STM32Projects_HAL/engineering_hero/libraries/MRLib/build-yaw-boundary/examples/project_template/tests/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

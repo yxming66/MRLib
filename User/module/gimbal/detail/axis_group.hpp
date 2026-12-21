@@ -140,7 +140,11 @@ class AxisGroup final {
       if (!limits.cyclic && ((bounded[i] <= limits.min_rad && rate < 0.0f) ||
                             (bounded[i] >= limits.max_rad && rate > 0.0f))) rate = 0;
       const auto& gains = config_.gains[i];
-      const auto result = config_.axes[i]->SetMIT(bounded[i], rate, gains.kp, gains.kd, 0.0f);
+      const bool local = config_.torque_control != nullptr;
+      const float torque = local ? config_.torque_control(config_.control_context, i,
+          bounded[i] - feedback_.angles[i], feedback_.axes[i]) : 0.0f;
+      const int8_t result = !Finite(torque) ? DEVICE_ERR : config_.axes[i]->SetMIT(
+          local ? 0.0f : bounded[i], rate, local ? 0.0f : gains.kp, gains.kd, torque);
       if (result == DEVICE_OK) staged |= bit;
       else if (!config_.continue_on_axis_failure) return AxisFault(i, Status::kDeviceError, result);
       else HandleAxisFailure(i, result);

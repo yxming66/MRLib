@@ -1,0 +1,33 @@
+Start testing: Dec 21 12:12 中国标准时间
+----------------------------------------------------------
+16/46 Testing: mr_gimbal_module_host_tests
+16/46 Test: mr_gimbal_module_host_tests
+Command: "D:/STM32Projects_HAL/engineering_hero/libraries/MRLib/build-yaw-boundary/mr_gimbal_module_host_tests.exe"
+Directory: D:/STM32Projects_HAL/engineering_hero/libraries/MRLib/build-yaw-boundary
+"mr_gimbal_module_host_tests" start time: Dec 21 12:12 中国标准时间
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.07 sec
+----------------------------------------------------------
+Test Passed.
+"mr_gimbal_module_host_tests" end time: Dec 21 12:12 中国标准时间
+"mr_gimbal_module_host_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+18/46 Testing: mr_motor_units_host_tests
+18/46 Test: mr_motor_units_host_tests
+Command: "D:/STM32Projects_HAL/engineering_hero/libraries/MRLib/build-yaw-boundary/mr_motor_units_host_tests.exe"
+Directory: D:/STM32Projects_HAL/engineering_hero/libraries/MRLib/build-yaw-boundary
+"mr_motor_units_host_tests" start time: Dec 21 12:12 中国标准时间
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.07 sec
+----------------------------------------------------------
+Test Passed.
+"mr_motor_units_host_tests" end time: Dec 21 12:12 中国标准时间
+"mr_motor_units_host_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 21 12:12 中国标准时间
