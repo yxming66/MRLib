@@ -1,149 +1,138 @@
-# 可复制的项目接入文件（H723 / FreeRTOS）
+# 可复制的新板 app / board / CMake 模板（STM32H7 / FreeRTOS）
 
-这是普通 C/C++ 示例文件，复制后归项目维护，不涉及生成器。以 engineering_hero 的底盘板为基线；不是完整 Cube 工程，不提供启动文件、HAL 和链接脚本。先用自己的 .ioc 生成并编译通过 Cube 工程。
+本目录把 `engineering_hero` 与 `general_infantry` 中重复的板级接入方式整理为可复制示例：任务入口、DR16、IMU、底盘、云台、射击、BSP 端点登记和 CMake 源码选择。它不是完整 CubeMX 工程，不包含启动文件、HAL、FreeRTOS、链接脚本或机器人特有的控制行为。
 
-## 文件选择与修改位置
+模板以 STM32H723、FreeRTOS、CubeMX 生成句柄为起点。两个项目都使用 H7，因此复用价值最高的是 app 生命周期、BSP 绑定、DMA 内存约束和 CMake 结构。换 MCU 或时钟树时，必须重新检查 `board/time_source.c`、`board/dma_policy.c`、`board/memory.ld.inc` 和 FDCAN RAM 检查。
 
-| 文件 | 用途 | 新项目要改什么 |
+## 文件怎么选
+
+| 文件 | 内容 | 新板要改什么 |
 | --- | --- | --- |
-| board/fdcan_endpoints.c/.h | CAN 句柄、过滤器、共享 RAM 检查 | 实际启用的控制器、FIFO、过滤器数量和 RAM 规划 |
-| board/time_source.c/.h | 微秒时间源及更新钩子 | 定时器、APB 时钟与 Cube HAL 时基；本例为 TIM23 |
-| board/uart_endpoints.c/.h | UART 命名登记 | huart 句柄与名称，波特率在 Cube 改 |
-| board/gpio_endpoints.c/.h | GPIO/EXTI 命名登记 | main.h 引脚宏和输入/输出/EXTI 模式 |
-| board/spi_endpoints.c/.h | SPI 命名登记 | 总线句柄，Cube 配置须满足 BSP_SPI 契约 |
-| board/pwm_endpoints.c/.h | PWM 命名登记 | 定时器、通道、真实内核时钟、位宽与共享关系 |
-| board/bindings.hpp | 项目功能使用哪个物理端点 | 名称必须匹配对应登记表 |
-| app/robot_config.hpp | 几何、ID、周期、超时、方向等参数 | 按实际机器人填写；示例值不是通用默认值 |
-| app/chassis_assembly.hpp | 静态创建电机、轮组和底盘对象 | 电机型号、轮数、控制配置 |
-| app/chassis_task.cpp/.hpp | 通过 PeriodicTask 创建静态线程，提供 Init/Step/Fault | 任务周期、优先级和业务 |
-| app/gimbal_task.cpp/.hpp | yaw-pit 双轴云台周期任务示例 | yaw/pitch 电机、IMU/命令/状态适配 |
-| app/remote_control_task.cpp/.hpp | DR16 阻塞接收及受保护的最新快照 | UART/DMA、遥控端点和任务启动 |
-| app/cmd_center.cpp/.hpp | 输入有效性、模式回调、多来源路由及仲裁 | 选源策略、命令映射、NUC 快照绑定和模块输出 |
-| app/imu_task.cpp/.hpp | 可选的 BMI088 采集、静止校准和姿态估计任务 | SPI/GPIO 端点、安装坐标、陀螺仪偏置，见 [IMU 接入](app/imu_task.md) |
-| app/shoot.cpp/.hpp | 可选的摩擦轮与拨弹机构控制任务 | CAN 端点、电机 ID/方向、PID 和热量参数，见 [射击任务](app/shoot.md) |
-| app/app_messages.hpp | 本板任务通信数据结构 | 命令和反馈内容 |
-| app/app_init.cpp/.h | 初始化线程入口与创建业务任务 | 本板要启动的任务 |
-| cmake/mr_sources.cmake | 显式源码和库 target 清单 | 相对库路径、选用的外设和功能 |
+| `CMakeLists.txt` | 固件目标、语言标准、CubeMX 子目录入口 | 项目名、toolchain 和 CubeMX 目录 |
+| `cmake/mr_sources.cmake` | 功能开关、app/board 源码、MRLib target 和设备源码清单 | 按功能打开选项；新模块在这里登记 |
+| `app/app_init.cpp/.h` | 运行时创建选中任务并记录创建诊断 | 新任务的创建入口与诊断位 |
+| `app/robot_config.hpp` | 底盘、遥控、IMU、云台、射击及辅助机构参数 | 电机 ID、方向、周期、几何、PID、限位、坐标变换 |
+| `app/app_messages.hpp` | app 任务之间交换的数据结构 | 本板命令和状态字段 |
+| `app/chassis_*`、`cmd_center.*` | CmdCenter 和只读底盘反馈任务示例 | 按本车模式映射和底盘机构修改；控制输出需项目自行接入 |
+| `app/gimbal_task.*`、`gimbal_assembly.cpp` | 两轴 yaw-pitch DM 电机任务示例 | 端点、ID、方向、增益、限位和命令来源 |
+| `app/remote_control_task.*` | DR16 阻塞接收任务和最新快照 | UART、DMA、超时参数 |
+| `app/imu_task.*` | BMI088 采集、校准、坐标变换和姿态估计 | SPI、片选、数据就绪、安装方向和偏置 |
+| `app/shoot.*` | 摩擦轮与拨弹机构任务示例 | CAN、电机 ID、方向、PID 和热量参数 |
+| `board/board_config.h` | CubeMX 句柄是否存在、端点名称、FDCAN FIFO/过滤器和 IMU GPIO 名 | 按本板实际生成的 `fdcan.h`、`usart.h`、`spi.h`、`main.h` 修改 |
+| `board/bindings.hpp` | app 用途绑定到已登记的端点名称 | 名称必须和 `board_config.h` 中的端点名一致 |
+| `board/*_endpoints.c/.h` | 把 HAL 句柄登记给 MRLib BSP | 只有增加或改变外设时才调整登记表 |
+| `board/time_source.*` | TIM23 微秒时基及 HAL tick 更新钩子 | 定时器、时钟分频和 IRQ；不是跨板通用值 |
+| `board/dma_policy.*`、`board/memory.ld.inc` | DMA 缓冲区地址校验、任务栈和 DMA 链接段 | 按芯片 RAM 区域、D-Cache/MPU 策略调整 |
 
-每块板拥有自己的 app、board、Cube 工程和构建目标。`cmake/mr_sources.cmake` 是本例唯一的源码选择清单；在 CMake 配置时设置下列开关，源码、宏和启动入口随之改变。`robot_config.hpp` 只负责对应功能的参数。全部关闭时会运行命令仲裁和四轮反馈观察，不发送底盘控制帧。
+`robot_config.hpp` 中已包含工程车和步兵项目常见的参数类型：麦轮几何、履带与升降机构、两轴和三轴云台、M2006 位置/速度 PID、IMU 算法与坐标旋转、射击参数。三轴云台及辅助电机区块是参数参考，需要对应 app assembly/task 才会生效；当前模板的 `gimbal_task.cpp` 只实现两轴 yaw-pitch 示例。
 
-| 开关（默认 OFF） | 硬件 | 启用后仍需项目提供 |
+## 选择要编译的 app
+
+`cmake/mr_sources.cmake` 中的选项统一控制 app 源码、BSP 驱动、端点登记、MRLib target 和 `Task_Init` 创建入口。全部默认关闭，按新板需求打开：
+
+| CMake 选项 | 编译内容 | 还要准备 |
 | --- | --- | --- |
-| `MR_EXAMPLE_ENABLE_DR16` | UART5 RX DMA | 遥控信号，按本车定义授权与拨杆映射 |
-| `MR_EXAMPLE_ENABLE_IMU` | SPI2、GPIO/EXTI、DMA | 安装旋转、偏置校准、传感器就绪中断 |
-| `MR_EXAMPLE_ENABLE_GIMBAL` | FDCAN2 FIFO0，两台 DM4310 | 带时间戳的命令与底座航向，见[接入说明](app/gimbal_task.md) |
-| `MR_EXAMPLE_ENABLE_SHOOT` | FDCAN3 FIFO1，独立 RM 总线 | `SubmitCommand` 授权及对应反馈，见[接入说明](app/shoot.md) |
+| `MR_EXAMPLE_ENABLE_CHASSIS` | CmdCenter、底盘反馈任务、`mr::module_chassis`、FDCAN | 命令映射、反馈 ID、轮型及几何 |
+| `MR_EXAMPLE_ENABLE_DR16` | DR16 任务、UART、DMA、`device/dr16.c` | 在 `board_config.h` 选择 UART，并在 CubeMX 配好波特率、RX DMA 和 IRQ |
+| `MR_EXAMPLE_ENABLE_UART_ENDPOINTS` | UART BSP 和端点登记，不启动业务协议 | 自己的 NUC/遥测协议任务和 UART 端点 |
+| `MR_EXAMPLE_ENABLE_IMU` | BMI088 任务、SPI/GPIO、DMA、`device/bmi088.c`、`mr::module_attitude` | SPI、CS、EXTI/DMA 和传感器安装参数 |
+| `MR_EXAMPLE_ENABLE_SPI_ENDPOINTS` | SPI BSP 和端点登记，不创建 IMU 任务 | 自己的 SPI 设备驱动与片选 GPIO |
+| `MR_EXAMPLE_ENABLE_GPIO_ENDPOINTS` | GPIO BSP 和示例 IMU GPIO 登记 | 按需改写 `gpio_endpoints.c` 适配其他 GPIO 用途 |
+| `MR_EXAMPLE_ENABLE_GIMBAL` | 两轴 yaw-pitch DM 任务和 `mr::module_gimbal` | FDCAN 端点、命令和底座 yaw 来源 |
+| `MR_EXAMPLE_ENABLE_SHOOT` | 射击任务和 `mr::module_shoot` | FDCAN 端点、射击授权与热量数据 |
+| `MR_EXAMPLE_ENABLE_PWM_ENDPOINTS` | H723 PWM BSP 和示例 PWM 登记表 | 定时器时钟、通道及共享定时器关系 |
 
-## 复制与构建接入
+若 UART/SPI 仅用于项目自己的协议或设备，打开对应 `*_ENDPOINTS` 选项，并把业务任务加入 `APP_SOURCES` 和 `Task_Init`；外设登记本身不会自动产生协议收发。
 
-建议结构：
+例如，若新板需要 DR16、IMU 和步兵式射击任务，可在 CMake 配置参数中添加：
+
+```text
+-DMR_EXAMPLE_ENABLE_DR16=ON
+-DMR_EXAMPLE_ENABLE_IMU=ON
+-DMR_EXAMPLE_ENABLE_SHOOT=ON
+```
+
+要构建工程车底盘观察例程，可添加 `-DMR_EXAMPLE_ENABLE_CHASSIS=ON`。若使用工程车特有的机械臂、三轴云台、NUC 协议或定制控制模式，把对应 app 源码加入 `APP_SOURCES`，将其所用库 target 加入 `MR_TARGETS`，并在 `Task_Init` 中创建；不要只打开不匹配的示例任务。
+
+每个固件板仍应有独立的 `app/`、`board/`、CubeMX 工程和 CMake 构建目标。不要递归扫描整个 `MRLib/User` 或 `examples`，以免重复编译库源码。
+
+## 复制到新项目
+
+建议先生成并独立构建 CubeMX 工程，再复制模板：
 
 ```text
 robot_project/
-  libraries/MRLib/
-  firmware/chassis_board/
-    Core/ Drivers/ Middlewares/     # Cube 生成
-    app/                           # 复制本例 app
-    board/                         # 复制本例 board，按开关编译
-    cmake/mr_sources.cmake          # 复制本例 cmake 文件
-    CMakeLists.txt
+  libraries/MRLib/                 # MRLib 子模块
+  firmware/new_board/
+    Core/ Drivers/ Middlewares/     # CubeMX 生成
+    cmake/stm32cubemx/              # CubeMX 生成
+    app/                            # 复制 examples/project_template/app
+    board/                          # 复制 examples/project_template/board
+    cmake/mr_sources.cmake          # 复制模板中的文件
+    CMakeLists.txt                  # 复制模板中的文件
 ```
 
-本板 CMakeLists.txt 启用 CXX、C++17，在 add_subdirectory(cmake/stm32cubemx) 后加入：
+在 `CMakeLists.txt` 里改 `CMAKE_PROJECT_NAME`，确认 toolchain 和 CubeMX 目录，再配置功能开关。`MR_LIBRARY_ROOT` 默认按 `firmware/<board>/../../libraries/MRLib` 计算；目录不同就通过 CMake cache 参数指定实际路径。
 
-```cmake
-include(cmake/mr_sources.cmake)
-```
+然后按这个顺序修改：
 
-这段清单用于新工程。已有工程已手写相同目标时，选一种写法保留，避免重复定义目标、重复编译 BSP。不要递归扫描编译 examples 或整个 User。Cube 生成的链接语句通常是 plain 写法，本例保持一致。
+1. 在 CubeMX 配好本板实际外设和引脚，并确认 Cube 生成代码可独立编译。
+2. 修改 `board/board_config.h`：关闭本板不存在的 FDCAN/UART/SPI 句柄，核对端点名称、CAN RX FIFO 和过滤器数量，更新 BMI088 的 GPIO 名。物理引脚复用、速率、DMA stream、NVIC、UART 波特率、SPI 模式仍由 CubeMX `.ioc` 管理。
+3. 修改 `board/bindings.hpp`，让 `kChassisCan`、`kGimbalCan`、`kRemoteUart`、`kImuSpi` 等用途绑定到已登记名称。
+4. 修改 `app/robot_config.hpp` 中被选模块的参数；删掉不使用的辅助参数区块，避免误以为示例值已完成整定。
+5. 修改 `app/app_init.cpp` 或 `cmake/mr_sources.cmake`，加入项目自己的任务、消息和库依赖。
+6. 把 `main.c` 中的时基、端点登记、任务入口钩子接好（下文有代码）。
 
-## main.c 需要添加的内容
+## CubeMX 生成代码要接的钩子
 
-把 [board/memory.ld.inc](board/memory.ld.inc) 内容放入主链接脚本的 `SECTIONS` 内，替换已有同名段，勿重复定义。要求 `MEMORY` 有本板的 RAM_D1 和 RAM_D2。`.mr_task_stack` 只放由 RTOS 初始化的裸栈数组；`.dma_buffer` 只放 DMA 暂存区。两者均为 NOLOAD，不可放依赖启动初始化的对象。本例的 DMA 策略只接受 D-Cache 关闭且位于 D2 的缓冲区；板上开启缓存时须按 MPU/缓存策略替换 `board/dma_policy.c`。检查 `.map`，两个 32 字节 DMA 缓冲区应位于 `0x30000000..0x30007fff`，不应落在 DTCM。
+把 [board/memory.ld.inc](board/memory.ld.inc) 中的段放入主链接脚本 `SECTIONS`，替换已有同名段，不要重复定义。链接脚本 `MEMORY` 必须定义与本板地址对应的 `RAM_D1` 和 `RAM_D2`。`.mr_task_stack` 放静态 FreeRTOS 原始栈；`.dma_buffer` 放 DMA 暂存区。不要把依赖启动初始化的 C++ 对象放进 `NOLOAD` 段。模板的 DMA 策略假定 H723 D-Cache 关闭且 DMA 缓冲区在 RAM_D2；启用 Cache 或换 MCU 时要按 MPU/Cache 和芯片 DMA 可达内存重写。
 
-在 USER CODE Includes 中引入 `board/time_source.h`、`board/endpoints.h`。
-
-在 SystemClock_Config 与 SystemPower_Config 之后、使用库计时之前（本例 USER CODE SysInit）：
+在 `main.c` USER CODE Includes 引入 `board/time_source.h` 和 `board/endpoints.h`。SystemClock/SystemPower 配好后，初始化库时基：
 
 ```c
 if (!Board_TimeInit()) Error_Handler();
 ```
 
-在全部 MX_*_Init 完成后、osKernelInitialize 之前（USER CODE 2）：
+全部 `MX_*_Init` 完成后、`osKernelInitialize()` 之前登记端点：
 
 ```c
 if (!Board_RegisterEndpoints()) Error_Handler();
 ```
 
-该入口统一登记 CAN 和已选外设、安装 DMA 策略。不要再单独重复登记。端点配置和内存布局必须先通过检查。默认 FDCAN1 接收标准帧、FDCAN3 接收标准/扩展帧，云台开启时再登记 FDCAN2 标准帧。三路都要核对 Cube 的共享 RAM 区间。
+在原有 `HAL_TIM_PeriodElapsedCallback` 内调用 `Board_TimeOnUpdate(htim)`，保留 Cube 对 `HAL_IncTick()` 的原调用且只调用一次。当前实现使用 TIM23、1 MHz 计数、ARR=999、APB2 /2，计时 IRQ 不得调用 FreeRTOS API，最长中断屏蔽时间要短于 1 ms。换定时器或时钟树时必须同步修改实现和校验。
 
-在现有 HAL_TIM_PeriodElapsedCallback 的 USER CODE Callback 0 加入：
-
-```c
-Board_TimeOnUpdate(htim);
-```
-
-保留 Cube 原有对 HAL_IncTick() 的调用且只能调用一次。不要再定义第二个同名 HAL 回调。TIM23 是本例 Cube 已启动的 HAL 时基，1 MHz 计数、ARR=999、APB2 /2；其他板子必须调整源码的校验和计时实现。更新中断优先级为 0，不能调用 FreeRTOS API；最大屏蔽/延迟应小于 1 ms，不适用于暂停该定时器的低功耗流程。
-
-## 任务如何启动
-
-在 Cube freertos.c 的 USER CODE Includes 引入 app/app_init.h，在 MX_FREERTOS_Init 的 USER CODE RTOS_THREADS 中加入：
+在 `freertos.c` USER CODE Includes 引入 `app/app_init.h`，在 `MX_FREERTOS_Init()` 中创建一次初始化线程：
 
 ```c
 if (!App_CreateInitTask()) Error_Handler();
 ```
 
-`Task_Init` 在调度器启动后调用一次 `BSP_FDCAN_Init`，分别创建已选任务。`g_app.created_mask`、`failed_mask` 和 `blocked_mask` 区分创建成功、创建失败和依赖缺失，位定义见 `app_init.h`。CAN 初始化失败时遥控和 IMU 仍会尝试创建。创建成功后再看各任务的心跳、有效性和设备状态，不能仅凭 `APP_TASKS_CREATED` 判断已经闭环。
+`Task_Init` 在 RTOS 已运行时初始化所选 FDCAN 并创建所选任务。`g_app.created_mask` 只表示线程创建成功，不表示传感器或电机已有有效反馈。CAN 初始化失败时，独立的遥控和 IMU 任务仍会尝试启动。
 
-App_CreateInitTask 只调用一次；BSP_FDCAN_Init 必须等 RTOS 正在运行后调用。其他设备的回调和收发启动放在初始化线程或其所属任务中，启动后不要重新登记端点。
+## 板级端点和引脚如何选
 
-## UART、GPIO、SPI、PWM 怎么用
+`board_config.h` 是 CubeMX 句柄、端点名和 app 用途绑定的单一适配层；`bindings.hpp` 从这里取端点名称。示例默认启用 H723 的 FDCAN1/2/3、UART1/UART5 和 SPI2；UART 句柄选择表覆盖 UART1～UART10（按芯片实际支持情况启用）。若某 Cube 工程没有某个外设句柄，把对应 `MR_BOARD_*_AVAILABLE` 设为 `0`，避免引用不存在的 `hfdcanX`、`huartX` 或 `hspiX`。`MR_BOARD_FDCANX_REGISTER` 控制该 CAN 是否登记给 BSP；只登记 app 会用到的总线，并保证 `bindings.hpp` 指向已登记名称。所有 Cube 初始化的 FDCAN RAM 块仍会纳入共享 RAM 检查。
 
-登记表只连接硬件和名称，不会自动开始串口收发、启动 PWM 或改变电源输出。
+FDCAN 配置默认只支持每条总线一个标准过滤器和最多一个扩展过滤器，`board_config.h` 中的过滤器数量必须与 CubeMX 的 `Init.StdFiltersNbr` / `Init.ExtFiltersNbr` 相符。示例过滤器接受对应帧类型，具体消费者由 BSP 订阅决定。若项目需要多条硬件过滤规则，应扩展 `fdcan_endpoints.c` 并同步调整 `.ioc`。
 
-```cpp
-#include "board/bindings.hpp"
-#include "bsp/uart.h"
-#include "bsp/gpio.h"
-#include "bsp/pwm.h"
+端点登记只建立名字到 HAL 句柄的映射，不会自动启动收发、PWM 或设备。app 用 `board/bindings.hpp` 中的名字查找端点。GPIO 的端口和 pin 宏可在 `board_config.h` 里映射到 Cube `main.h` 名称；引脚模式、上拉、EXTI 边沿和 IRQ handler 由 CubeMX 管理。
 
-// 设备初始化时取得端点，先检查端点是否有效。
-auto uart = BSP_UART_FindEndpoint(board::bindings::kTelemetryUart);
-auto cs = BSP_GPIO_FindEndpoint(board::bindings::kAccelCs);
-auto buzzer = BSP_PWM_FindEndpoint(board::bindings::kBuzzerPwm);
-```
+H7 DMA 不能直接访问 DTCM。DR16、SPI 的 DMA 缓冲区必须在芯片 DMA 可达内存；启用 D-Cache 时还要处理 cache clean/invalidate 和对齐。模板策略只接受 RAM_D2 范围内的 `.dma_buffer`，并要求 D-Cache 关闭；`.map` 文件应确认 DMA 缓冲区实际地址。
 
-UART：登记后安装回调，再调用 BSP_UART_ReceiveToIdle 或 Transmit。false 表示中断异步模式，true 表示 DMA；缓冲区必须一直有效到完成回调。设备驱动使用 Claim 和 Owned 回调避免抢占串口。BSP 提供 HAL UART 回调入口，不要在项目中重复定义。推荐 ReceiveToIdle + RxEvent 回调，保留 Cube 的 HAL_UART_IRQHandler 即可，不调用 BSP_UART_IRQHandler（它会提前清除 IDLE 标志）。只有使用旧 IDLE_LINE 回调模式时才添加该 IRQ 钩子，并自行启用 IDLE 中断；同一串口不能混用两种 IDLE 处理方式。
+## app 参数和扩展边界
 
-GPIO：BSP_GPIO_WritePin 设置输出；EXTI 必须先 RegisterCallback 再 EnableIRQ。边沿、路由、共享 NVIC 和 HAL_GPIO_EXTI_IRQHandler 仍由 Cube 生成和配置，回调在中断执行。
+- 麦轮底盘区定义轮序、反馈 ID、轮径、中心距、额外减速比、方向、速度范围和 PID。
+- `chassis_aux` 区列出工程车履带与升降机构常见的 ID、方向、速度环和姿态限位。它只提供参数样例，底盘 app 需要实现实际机构装配与控制。
+- `gimbal` 区当前两轴示例参数可直接被 `gimbal_task.cpp` 使用；`yaw_pitch_pitch` 区收纳步兵三轴 MIT 范围、每轴增益/限位、低/高位姿态、切换速度和稳定等待时间。
+- `encoder_aux` 区给出工程车三台 M2006 的反馈 ID、反向配置、速度上限、位置/速度 PID 参数。要使用它，需在自己的 app 中创建电机和闭环。
+- IMU 区选择 QEKF 或库支持的其他姿态算法，并配置 bias、采样/校准条件和传感器到机体的旋转矩阵。矩阵要按真实安装方向验证。
+- 射击区包含摩擦轮、拨弹机构、热量控制和发射频率参数。
 
-SPI：本例只登记 SPI2，支持 8 位主机、双线、无 CRC。一个总线由一个任务管理，或项目自己加锁；片选及连续传输由项目/设备管理。SPI 的异步缓冲区同样要保持有效到完成。
+NUC/视觉协议、比赛模式、yaw-pitch-pitch 的具体状态机、机械臂运动学和输入源仲裁策略属于机器人应用行为。工程车与步兵可复用任务生命周期、DR16/IMU、端点登记和构建结构；这类业务逻辑应在自己的 `app/` 中实现，不应藏进通用 BSP。
 
-PWM：显式 SetComp/SetPulseUs 后才 Start。共享定时器的多个通道使用相同频率，本例全部禁止独立改频，避免影响其他通道；专用定时器才可在登记表允许 SetFreq。
+底盘示例只做命令仲裁和四轮反馈观察，`control_enabled` 保持 false，不发送电机控制帧。两轴云台和射击示例也需要项目核对电机协议、端点、参数、授权条件后再接入实车。
 
-每次调用都检查 BSP_OK/错误返回值。UART/SPI 要同时编译 User/bsp/dma.c，即使先只用中断模式。H7 使用 DMA 前还必须由 board 安装 BSP_DMA_Configure 的校验/缓存同步钩子；没有钩子会拒绝 DMA。钩子须确认 DMA 可访问内存（不能直接使用 DTCM）、对齐和 D-cache 一致性，见 User/bsp/dma.h 的契约。本例策略仅适用于上述 H723 内存布局。
-
-## DR16 遥控器任务
-
-DR16 驱动等待 UART/DMA 完成事件，不能放进 1～2 ms 的 `PeriodicTask`。按 [遥控器任务说明](app/remote_control_task.md) 完成 UART、DMA 内存/Cache 接入后，配置 `-DMR_EXAMPLE_ENABLE_DR16=ON`，CMake 会添加接收源码并启动任务。默认 OFF 时无遥控输入，命令保持禁用。
-
-接收任务保存 `RemoteInput` 最新快照，CmdCenter 统一检查有效性、调用模式选择回调、生成候选并仲裁。右拨杆中档选遥控，下档选 NUC，上档/未知停止；左拨杆先上档布防，再中/下档使能。NUC 接收协议留给项目，通过 read_nuc 回调接入，未绑定/超时不会退回手动。逐块阅读和扩展方式见 [CmdCenter 示例](app/cmd_center.md)。
-
-## 板载 IMU
-
-板载 BMI088 使用独立采集任务。配置 `-DMR_EXAMPLE_ENABLE_IMU=ON` 前，按 [IMU 接入说明](app/imu_task.md) 配置 SPI2、数据就绪中断和 DMA。IMU 源文件定义 `MRLIB_APP_IMU_TASK`，对应校准、坐标变换和任务参数由 `robot_config.hpp` 启用。
-
-## 当前底盘示例的范围
-
-麦克纳姆、4 个 M3508、0x201～0x204 顺序为右前/左前/左后/右后；轮径 0.18 m、前后中心距 0.60 m、左右中心距 0.50 m，额外减速比 1。M3508 自带减速比已在库中处理。
-
-示例完成命令映射/切源并采集反馈，control_enabled 保持 false，不发送电机控制帧。其他任务通过 `ReadChassisStatus` 读取同周期命令、命令中心诊断和反馈。方向确认、PID/执行器限幅、故障停机和控制输出仍须由项目完成。台阶字段仅演示多模式映射，没有对应机构装配。CAN 表基于当前 .ioc：Cube 初始化 FDCAN1/2/3（均参与 RAM 检查），库登记 FDCAN1 与 FDCAN3；换板须同步修改。
-
-新增模块时，增加该模块的装配/任务/消息和 CMake 依赖即可，不必新增模板生成器。维护者仅在公共接口变化时同步更新这些示例；复制出去的项目按自己的版本维护，不自动覆盖。
-
-## 本次验证
-
-CmdCenter 提供独立主机测试入口，直接编译本例 cmd_center.cpp：
+## 主机侧 CmdCenter 示例验证
 
 ```sh
 cmake -S examples/project_template/tests -B build/cmd-center-example -G Ninja
@@ -151,16 +140,4 @@ cmake --build build/cmd-center-example
 ctest --test-dir build/cmd-center-example --output-on-failure
 ```
 
-2026-11-18：四组主机测试通过；使用 engineering_hero 的 H723 HAL/FreeRTOS 头文件和 ARM GCC 对 5 个 app C++、6 个 board C 实现进行严格语法编译检查（-Wall -Wextra -Wpedantic -Werror）。模板 CMake 在独立临时消费工程中以 DR16 OFF/ON 两种配置编译为静态库，验证源码清单和依赖。未执行完整固件链接、烧录或板上验证；复制到新板仍需完成这些验收。
-
-## PeriodicTask 底盘任务
-
-chassis_task.cpp 使用 ChassisApplication::Init/Step/Fault；CreateChassisTask 将对象和三个无捕获 lambda 交给 PeriodicTask。Init 注册反馈和 CmdCenter，Step 每周期更新命令和反馈，使用 osDelayUntil 等待。超时、初始化/业务失败或等待失败时执行 Fault 后退出线程。当前无电机发送；接入闭环前须在 Fault 实现停止输出策略。
-
-## Yaw-pit 云台任务
-
-`MR_EXAMPLE_ENABLE_GIMBAL=ON` 同时加入 `gimbal_assembly.cpp` 和 `gimbal_task.cpp`，链接 `mr::module_gimbal`。见[双轴示例](app/gimbal_task.md)。
-
-## 射击任务
-
-`MR_EXAMPLE_ENABLE_SHOOT=ON` 会加入射击控制任务并在 `Task_Init` 中创建它。任务源文件通过 `MRLIB_APP_SHOOT_TASK` 启用 `robot_config.hpp` 中的射击参数。板上须登记相应 CAN 端点，并按实际摩擦轮、拨弹电机和机械结构校验 ID、方向及控制参数；该示例初值不可直接视为已调试参数。参见 [射击任务接入说明](app/shoot.md)。
+维护 MRLib 时，公共接口改变后同步更新模板与示例文档。复制到新项目的文件归项目自身维护，不会随子模块更新自动覆盖。

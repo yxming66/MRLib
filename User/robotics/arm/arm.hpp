@@ -5,6 +5,7 @@
 #include "core/command.hpp"
 #include "model/joint_model.hpp"
 #include "model/arm_model.hpp"
+#include "core/pose_goal.hpp"
 #include "kinematics/forward_kinematics.hpp"
 #include "kinematics/jacobian.hpp"
 #include "kinematics/pose_error.hpp"

@@ -1,6 +1,8 @@
 #include "board/task_stack.h"
 #include "app/app_init.h"
+#if APP_EXAMPLE_ENABLE_CHASSIS
 #include "app/chassis_task.hpp"
+#endif
 #if APP_EXAMPLE_ENABLE_GIMBAL
 #include "app/gimbal_task.hpp"
 #endif
@@ -13,6 +15,7 @@
 #if APP_EXAMPLE_ENABLE_DR16
 #include "app/remote_control_task.hpp"
 #include "board/bindings.hpp"
+#include "bsp/uart.h"
 #endif
 #include "bsp/fdcan.h"
 #include "FreeRTOS.h"
@@ -22,7 +25,7 @@
 volatile App_Diagnostics g_app{APP_NOT_STARTED, BSP_ERR, BSP_ERR, 0, 0, 0};
 
 namespace {
-void Record(uint8_t bit, bool created, App_State error) {
+[[maybe_unused]] void Record(uint8_t bit, bool created, App_State error) {
   if (created) g_app.created_mask |= bit;
   else {
     g_app.failed_mask |= bit;
@@ -32,9 +35,15 @@ void Record(uint8_t bit, bool created, App_State error) {
 
 void Task_Init(void*) {
   g_app.state = APP_INITIALIZING;
+#if APP_EXAMPLE_ENABLE_CHASSIS || APP_EXAMPLE_ENABLE_GIMBAL || APP_EXAMPLE_ENABLE_SHOOT
   g_app.can_init_result = BSP_FDCAN_Init();
   const bool can_ready = g_app.can_init_result == BSP_OK;
   if (!can_ready) g_app.state = APP_CAN_INIT_FAILED;
+#else
+  g_app.can_init_result = BSP_OK;
+  const bool can_ready = true;
+  (void)can_ready;
+#endif
 #if APP_EXAMPLE_ENABLE_DR16
   Record(APP_REMOTE, app::RemoteControlTask::Instance().Start(
       BSP_UART_FindEndpoint(board::bindings::kRemoteUart)), APP_REMOTE_TASK_CREATE_FAILED);
@@ -42,8 +51,10 @@ void Task_Init(void*) {
 #if APP_EXAMPLE_ENABLE_IMU
   Record(APP_IMU, app::imu::CreateTask(), APP_IMU_TASK_CREATE_FAILED);
 #endif
+#if APP_EXAMPLE_ENABLE_CHASSIS
   if (can_ready) Record(APP_CHASSIS, app::CreateChassisTask(), APP_CHASSIS_TASK_CREATE_FAILED);
   else g_app.blocked_mask |= APP_CHASSIS;
+#endif
 #if APP_EXAMPLE_ENABLE_GIMBAL
   if (can_ready) Record(APP_GIMBAL, app::CreateGimbalTask(), APP_GIMBAL_TASK_CREATE_FAILED);
   else g_app.blocked_mask |= APP_GIMBAL;

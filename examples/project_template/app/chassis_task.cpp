@@ -75,14 +75,14 @@ class ChassisApplication final {
     for (std::size_t i = 0; i < drive.feedback.size(); ++i) {
       const auto& feedback = drive.feedback[i];
       auto& out = status.wheels[i];
-      out.feedback_id = app::params::kWheelFeedbackIds[i];
+      out.feedback_id = app::params::chassis::kWheelFeedbackIds[i];
       out.result = drive.feedback_results[i];
       out.online = feedback.online;
       out.timestamp_ms = feedback.timestamp_ms;
       out.sequence = feedback.sequence;
       out.position_rad = feedback.position_rad;
       out.velocity_rad_s = feedback.velocity_rad_s;
-      out.linear_velocity_mps = feedback.velocity_rad_s * app::params::kWheelRadiusM;
+      out.linear_velocity_mps = feedback.velocity_rad_s * app::params::chassis::kWheelRadiusM;
       out.torque_nm = feedback.torque_nm;
       out.temperature_c = feedback.temperature_c;
     }
@@ -146,12 +146,12 @@ bool CreateChassisTask() {
   static ChassisApplication application;
   static mr::task::PeriodicTask task;
   static StaticTask_t control;
-  static BOARD_TASK_STACK StackType_t stack[params::kChassisStackBytes / sizeof(StackType_t)];
-  static_assert(params::kChassisPeriodMs > 0 && params::kChassisPeriodMs <= UINT32_MAX / 1000u);
-  static_assert(params::kChassisStackBytes % sizeof(StackType_t) == 0);
+  static BOARD_TASK_STACK StackType_t stack[params::chassis::kChassisStackBytes / sizeof(StackType_t)];
+  static_assert(params::chassis::kChassisPeriodMs > 0 && params::chassis::kChassisPeriodMs <= UINT32_MAX / 1000u);
+  static_assert(params::chassis::kChassisStackBytes % sizeof(StackType_t) == 0);
   const mr::task::PeriodicTaskConfig config{
-      "Task_Chassis", params::kChassisPeriodMs * 1000u,
-      params::kChassisStackBytes, osPriorityAboveNormal};
+      "Task_Chassis", params::chassis::kChassisPeriodMs * 1000u,
+      params::chassis::kChassisStackBytes, osPriorityAboveNormal};
   const mr::task::TaskHooks hooks{
       &application,
       [](void* context) { return static_cast<ChassisApplication*>(context)->Init(); },

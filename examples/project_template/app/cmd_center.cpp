@@ -42,7 +42,7 @@ bool Fresh(uint32_t now, uint32_t received, uint32_t timeout) {
 }
 
 float ApplyDeadzone(float value) {
-  return std::fabs(value) > params::kRemoteDeadzone ? value : 0.0f;
+  return std::fabs(value) > params::chassis::kRemoteDeadzone ? value : 0.0f;
 }
 
 // ==================== 2. 输入适配：快照、有效性和模式 ====================
@@ -58,17 +58,17 @@ struct Dr16Input {
     auto& status = state->status;
     status.remote = remote;
     status.remote_fresh = available && remote.online &&
-        Fresh(ctx.now_ms(), remote.updated_ms, params::kRemoteTimeoutMs) &&
+        Fresh(ctx.now_ms(), remote.updated_ms, params::chassis::kRemoteTimeoutMs) &&
         std::isfinite(remote.left_x) && std::isfinite(remote.left_y) &&
         std::isfinite(remote.right_x) && std::isfinite(remote.right_y);
     if (!status.remote_fresh) {
       status.armed = false;
-    } else if (remote.left_switch == params::kRemoteArmPosition) {
+    } else if (remote.left_switch == params::chassis::kRemoteArmPosition) {
       status.armed = true;
     }
     state->remote_enabled = status.remote_fresh && status.armed &&
-        (remote.left_switch == params::kRemoteEnablePositionA ||
-         remote.left_switch == params::kRemoteEnablePositionB);
+        (remote.left_switch == params::chassis::kRemoteEnablePositionA ||
+         remote.left_switch == params::chassis::kRemoteEnablePositionB);
     status.chassis_mode = ChassisMode::kDisabled;
     if (state->remote_enabled && state->bindings.select_chassis_mode) {
       status.chassis_mode = state->bindings.select_chassis_mode(
@@ -90,7 +90,7 @@ struct NucInput {
     const bool available = read && read(state->bindings.context, state->nuc);
     const auto& nuc = state->nuc;
     state->status.nuc_fresh = available && nuc.valid &&
-        Fresh(ctx.now_ms(), nuc.received_ms, params::kNucTimeoutMs) &&
+        Fresh(ctx.now_ms(), nuc.received_ms, params::chassis::kNucTimeoutMs) &&
         std::isfinite(nuc.vx_mps) && std::isfinite(nuc.vy_mps) &&
         std::isfinite(nuc.wz_rad_s);
     return true;
@@ -137,17 +137,17 @@ struct BuildManualChassis {
     out.input_fresh = true;
     out.enabled = true;
     out.received_ms = ctx.now_ms();
-    out.vx_mps = ApplyDeadzone(remote.right_y) * params::kRemoteMaxVxMps;
-    out.vy_mps = -ApplyDeadzone(remote.right_x) * params::kRemoteMaxVyMps;
+    out.vx_mps = ApplyDeadzone(remote.right_y) * params::chassis::kRemoteMaxVxMps;
+    out.vy_mps = -ApplyDeadzone(remote.right_x) * params::chassis::kRemoteMaxVyMps;
     if (state.status.chassis_mode == ChassisMode::kManual) {
-      out.wz_rad_s = -ApplyDeadzone(remote.left_x) * params::kRemoteMaxWzRadS;
+      out.wz_rad_s = -ApplyDeadzone(remote.left_x) * params::chassis::kRemoteMaxWzRadS;
     } else {
       out.stair_enabled = true;
       out.front_target_rate_rad_s =
-          ApplyDeadzone(remote.left_y) * params::kStairTargetRateMaxRadS;
+          ApplyDeadzone(remote.left_y) * params::chassis::kStairTargetRateMaxRadS;
       out.support_target_rate_rad_s =
-          ApplyDeadzone(remote.left_x) * params::kStairTargetRateMaxRadS;
-      const float track_speed = ApplyDeadzone(remote.right_y) * params::kTrackMaxSpeedRadS;
+          ApplyDeadzone(remote.left_x) * params::chassis::kStairTargetRateMaxRadS;
+      const float track_speed = ApplyDeadzone(remote.right_y) * params::chassis::kTrackMaxSpeedRadS;
       out.left_track_speed_rad_s = track_speed;
       out.right_track_speed_rad_s = track_speed;
     }
@@ -159,9 +159,9 @@ struct BuildAutoChassis {
   bool operator()(const NucInput& input, cmd::Context& ctx,
                   ChassisCommand& out) const {
     const auto& nuc = input.state->nuc;
-    out.vx_mps = std::clamp(nuc.vx_mps, -params::kMaxChassisVxMps, params::kMaxChassisVxMps);
-    out.vy_mps = std::clamp(nuc.vy_mps, -params::kMaxChassisVyMps, params::kMaxChassisVyMps);
-    out.wz_rad_s = std::clamp(nuc.wz_rad_s, -params::kMaxChassisWzRadS, params::kMaxChassisWzRadS);
+    out.vx_mps = std::clamp(nuc.vx_mps, -params::chassis::kMaxChassisVxMps, params::chassis::kMaxChassisVxMps);
+    out.vy_mps = std::clamp(nuc.vy_mps, -params::chassis::kMaxChassisVyMps, params::chassis::kMaxChassisVyMps);
+    out.wz_rad_s = std::clamp(nuc.wz_rad_s, -params::chassis::kMaxChassisWzRadS, params::chassis::kMaxChassisWzRadS);
     out.enabled = true;
     out.input_fresh = true;
     out.received_ms = ctx.now_ms();

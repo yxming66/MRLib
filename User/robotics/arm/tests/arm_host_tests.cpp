@@ -165,7 +165,43 @@ void TestVectorProjectionUtilities() {
          "periodic angle fitting rejects a range with no equivalent angle");
 
 }
+void TestPoseGoalFrameResolution() {
+  using namespace mr::robotics::core;
+  using namespace mr::robotics::arm;
+  constexpr float kHalfPi = 1.57079632679f;
+  Vec3 current_rpy{};
+  current_rpy[2][0] = kHalfPi;
+  Vec3 current_xyz{};
+  current_xyz[0][0] = 1.0f;
+  current_xyz[1][0] = 2.0f;
+  const Transform current = MakeTransform(RotationFromRpy(current_rpy), current_xyz);
+
+  PoseGoal relative{};
+  relative.frame = PoseGoalFrame::kCurrentToolRelative;
+  relative.xyz_m = {1.0f, 0.0f, 0.0f};
+  Transform resolved{};
+  Expect(ResolvePoseGoalToBase(relative, current, &resolved),
+         "current-tool-relative pose resolves to a base-frame pose");
+  const Vec3 position = TranslationOf(resolved);
+  Expect(Near(position[0][0], 1.0f) && Near(position[1][0], 3.0f) && Near(position[2][0], 0.0f),
+         "relative translation follows the current tool axes");
+  Expect(std::fabs(RotationOf(resolved)(1, 0) - 1.0f) < 1.0e-4f,
+         "zero relative rotation preserves current tool orientation");
+  Expect(!ResolvePoseGoalToBase(relative, Transform{}, &resolved),
+         "relative pose rejects an invalid current tool transform");
+
+  PoseGoal absolute{};
+  absolute.xyz_m = {0.25f, -0.10f, 0.40f};
+  Expect(ResolvePoseGoalToBase(absolute, Transform{}, &resolved),
+         "base-absolute pose does not require a current tool transform");
+  const Vec3 absolute_position = TranslationOf(resolved);
+  Expect(Near(absolute_position[0][0], 0.25f) && Near(absolute_position[1][0], -0.10f) &&
+             Near(absolute_position[2][0], 0.40f),
+         "base-absolute pose keeps its requested translation");
+}
+
 int main() {
+  TestPoseGoalFrameResolution();
   TestVectorProjectionUtilities();
   TestSphericalWristIk();
   JointModel joints[2];

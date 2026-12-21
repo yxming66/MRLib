@@ -8,6 +8,7 @@ add_executable(cmd_center_example_tests
     ../app/cmd_center.cpp)
 target_include_directories(cmd_center_example_tests PRIVATE .. ../../../User)
 target_compile_features(cmd_center_example_tests PRIVATE cxx_std_17)
+target_compile_definitions(cmd_center_example_tests PRIVATE MRLIB_APP_CHASSIS_TASK=1)
 if(MSVC)
     target_compile_options(cmd_center_example_tests PRIVATE /W4 /WX /UNDEBUG)
 else()

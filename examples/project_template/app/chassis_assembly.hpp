@@ -10,8 +10,8 @@ inline mr::motor::MotorInstanceConfig<mr::motor::MotorKind::RM> WheelMotorConfig
   mr::motor::MotorInstanceConfig<mr::motor::MotorKind::RM> config;
   config.port = &port;
   config.commands = &commands;
-  config.id = params::kWheelFeedbackIds[index];
-  config.reverse = params::kWheelReverse[index];
+  config.id = params::chassis::kWheelFeedbackIds[index];
+  config.reverse = params::chassis::kWheelReverse[index];
   config.feedback_timeout_ms = params::kMotorFeedbackTimeoutMs;
   return config;
 }
@@ -21,10 +21,10 @@ class ChassisAssembly final {
  public:
   explicit ChassisAssembly(mr::motor::CanPort& port)
       : commands(port),
-        front_right(WheelMotorConfig(port, commands, 0), {params::kExternalRatio}),
-        front_left(WheelMotorConfig(port, commands, 1), {params::kExternalRatio}),
-        rear_left(WheelMotorConfig(port, commands, 2), {params::kExternalRatio}),
-        rear_right(WheelMotorConfig(port, commands, 3), {params::kExternalRatio}) {}
+        front_right(WheelMotorConfig(port, commands, 0), {params::chassis::kExternalRatio}),
+        front_left(WheelMotorConfig(port, commands, 1), {params::chassis::kExternalRatio}),
+        rear_left(WheelMotorConfig(port, commands, 2), {params::chassis::kExternalRatio}),
+        rear_right(WheelMotorConfig(port, commands, 3), {params::chassis::kExternalRatio}) {}
   ChassisAssembly(const ChassisAssembly&) = delete;
   ChassisAssembly& operator=(const ChassisAssembly&) = delete;
 

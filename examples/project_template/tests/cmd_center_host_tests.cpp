@@ -133,9 +133,9 @@ void TestMultipleSources(Inputs& inputs) {
   inputs.nuc.vy_mps = -100.0f;
   inputs.nuc.wz_rad_s = 100.0f;
   command = Sample(inputs, 16, RemoteSwitch::kMiddle);
-  Near(command.vx_mps, app::params::kMaxChassisVxMps);
-  Near(command.vy_mps, -app::params::kMaxChassisVyMps);
-  Near(command.wz_rad_s, app::params::kMaxChassisWzRadS);
+  Near(command.vx_mps, app::params::chassis::kMaxChassisVxMps);
+  Near(command.vy_mps, -app::params::chassis::kMaxChassisVyMps);
+  Near(command.wz_rad_s, app::params::chassis::kMaxChassisWzRadS);
   Safe(Sample(inputs, 111, RemoteSwitch::kMiddle));  // NUC 超时不退回手动。
   auto status = app::GetCommandCenterStatus();
   assert(status.chassis_mode == app::ChassisMode::kAuto);
