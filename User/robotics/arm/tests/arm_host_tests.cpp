@@ -598,8 +598,13 @@ int main() {
   Expect(Near(gravity_result.effort[0][0], 4.905f, 2.0e-3f),
          "gravity compensation should oppose downward torque");
   gravity_position[0][0] = 0.5f * mr::component::math::kPi;
+  Transform measured_pose{};
   const auto vertical_gravity_result =
-      ComputeGravityCompensation(gravity_model, gravity_position);
+      ComputeGravityCompensation(gravity_model, gravity_position, &measured_pose);
+  const auto expected_pose = ForwardKinematics(gravity_model, gravity_position);
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c)
+      Expect(Near(measured_pose(r,c), expected_pose(r,c), 1.0e-5f), "gravity frame matches FK");
   Expect(Near(vertical_gravity_result.effort[0][0], 0.0f, 2.0e-3f),
          "gravity compensation at vertical pose");
 

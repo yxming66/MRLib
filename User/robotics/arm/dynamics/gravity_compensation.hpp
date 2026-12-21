@@ -80,7 +80,7 @@ inline bool AddLinkGravity(const ArmModel<DoF>& model,
 template <int DoF>
 inline GravityResult<DoF> ComputeGravityCompensation(
     const ArmModel<DoF>& model,
-    const JointVector<DoF>& position) {
+    const JointVector<DoF>& position, Transform* end_effector = nullptr) {
   GravityResult<DoF> result;
   if (!IsModelValid(model) || !IsJointVectorFinite(position)) {
     result.status = IsModelValid(model) ? Status::kInvalidInput
@@ -94,6 +94,8 @@ inline GravityResult<DoF> ComputeGravityCompensation(
     return result;
   }
 
+  // 同拍需要末端位姿时复用重力计算的运动学链。
+  if (end_effector) *end_effector = frames.end_effector;
   const Vec3 gravity_force = model.Gravity();
   for (int link_index = 0; link_index < DoF; ++link_index) {
     const Scalar mass = model.Joint(link_index).inertial.mass_kg;
