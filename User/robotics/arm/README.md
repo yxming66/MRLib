@@ -36,6 +36,42 @@ It never knows how many motors implement a joint. Motor direction, gear ratio,
 zero calibration, and multi-motor coupling belong to the motor layer or the
 module output adapter.
 
+## Pose Goals in the Current Tool Frame
+
+`core/pose_goal.hpp` defines `PoseGoalFrame` and `PoseGoal`. A goal can be
+expressed either in the arm base frame (`kBaseAbsolute`) or relative to the
+measured current tool frame (`kCurrentToolRelative`). Call
+`ResolvePoseGoalToBase(goal, current_tool_pose, &base_goal)` once when the goal
+is accepted. The resolved result is a fixed base-frame transform, so it can be
+used for either:
+
+- IK followed by a rest-to-rest joint plan (`JointMoveTask` / quintic planner),
+  or
+- a Cartesian plan (`CartesianMoveTask` / `CartesianPlanner`).
+
+Do not re-resolve the same relative goal every control cycle against a moving
+current pose: that turns it into a continuously moving target and defeats
+rest-to-rest planning.
+
+## High-Level Motion Modes
+
+`control/arm_goal_controller.hpp` provides `ArmGoalController<DoF>`. The task
+layer only selects a mode and submits the current target; the library owns the
+mode state and the corresponding planning path:
+
+| Mode | Submission | Planning/execution |
+| --- | --- | --- |
+| `kJointFollow` | `SubmitJointFollowTarget(target, velocity)` | `TrackMovingJointTarget` streaming |
+| `kJointTarget` | `SubmitJointTarget(target)` | quintic joint planner, rest endpoint |
+| `kJointPose` | `SubmitJointPoseTarget(pose, feedback)` or `SubmitJointPoseGoal(goal, feedback)` | resolve once, IK, quintic joint planner |
+| `kCartesianPose` | `SubmitCartesianPoseTarget(pose)` or `SubmitCartesianPoseGoal(goal, current_tool_pose)` | resolve once, `CartesianPlanner` |
+
+`kHold`, `kDisabled`, and `kCartesianJog` (manual streaming Cartesian target)
+are also provided for application/test modes. `ArmGoalController` exposes
+`goal_status()`, `pose_target()`, `ik_joint_target()`, and `ik_result_valid()`
+for telemetry. It never talks to motors; applications send the returned
+`ArmOutput<DoF>::joint_command` to their motor layer.
+
 When `ArmControllerConfig::enable_position_only_fallback` is explicitly enabled
 (default: false), a requested full-pose Cartesian IK solve that ends with
 `kNoConvergence` or `kSingularity` is retried once with orientation rows

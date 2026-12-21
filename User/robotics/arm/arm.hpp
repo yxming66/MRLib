@@ -17,4 +17,5 @@
 #include "dynamics/gravity_compensation.hpp"
 #include "dynamics/inverse_dynamics.hpp"
 #include "control/arm_controller.hpp"
+#include "control/arm_goal_controller.hpp"
 #include "control/cartesian_compliance.hpp"

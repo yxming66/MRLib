@@ -199,7 +199,6 @@ void TestPoseGoalFrameResolution() {
              Near(absolute_position[2][0], 0.40f),
          "base-absolute pose keeps its requested translation");
 }
-
 int main() {
   TestPoseGoalFrameResolution();
   TestVectorProjectionUtilities();
@@ -599,8 +598,13 @@ int main() {
   Expect(Near(gravity_result.effort[0][0], 4.905f, 2.0e-3f),
          "gravity compensation should oppose downward torque");
   gravity_position[0][0] = 0.5f * mr::component::math::kPi;
+  Transform measured_pose{};
   const auto vertical_gravity_result =
-      ComputeGravityCompensation(gravity_model, gravity_position);
+      ComputeGravityCompensation(gravity_model, gravity_position, &measured_pose);
+  const auto expected_pose = ForwardKinematics(gravity_model, gravity_position);
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c)
+      Expect(Near(measured_pose(r,c), expected_pose(r,c), 1.0e-5f), "gravity frame matches FK");
   Expect(Near(vertical_gravity_result.effort[0][0], 0.0f, 2.0e-3f),
          "gravity compensation at vertical pose");
 
@@ -1167,6 +1171,107 @@ int main() {
     if (output.reached) { line_reached = true; break; }
   }
   Expect(line_reached, "Cartesian line reaches the target");
+
+  // High-level goal controller: the four motion modes live in the library.
+  {
+    using mr::robotics::arm::kinematics::InverseKinematicsOptions;
+    using mr::robotics::arm::control::ArmGoalController;
+    using mr::robotics::arm::control::ArmGoalMode;
+    using mr::robotics::arm::control::ArmGoalStatus;
+    ArmControllerConfig<2> goal_config = controller_config;
+    goal_config.inverse_kinematics = InverseKinematicsOptions{};
+    goal_config.inverse_kinematics.position_tolerance = 2.0e-3f;
+    goal_config.inverse_kinematics.orientation_tolerance = 2.0e-3f;
+    goal_config.inverse_kinematics.max_iterations = 48;
+    ArmGoalController<2> goals(controller_model, goal_config);
+    mr::robotics::arm::JointState<2> goal_feedback;
+    goal_feedback.valid = true;
+    goal_feedback.position[0][0] = 0.2f;
+    goal_feedback.position[1][0] = 0.4f;
+    goals.Reset(goal_feedback);
+
+    mr::robotics::arm::JointVector<2> joint_goal{};
+    joint_goal[0][0] = 0.7f;
+    joint_goal[1][0] = -0.1f;
+    Expect(goals.SubmitJointTarget(joint_goal),
+           "goal controller accepts a fixed joint target");
+    Expect(goals.mode() == ArmGoalMode::kJointTarget,
+           "joint target selects the joint-target mode");
+    mr::robotics::arm::ArmOutput<2> goal_output;
+    bool joint_reached = false;
+    for (int step = 0; step < 2000; ++step) {
+      goal_output = goals.Update(goal_feedback, 0.002f);
+      Expect(goal_output.status == Status::kOk &&
+                 IsJointCommandWithinLimits(controller_model, goal_output.joint_command),
+             "joint target goal respects joint limits");
+      goal_feedback.position = goal_output.joint_command.position;
+      goal_feedback.velocity = goal_output.joint_command.velocity;
+      if (goal_output.reached) {
+        joint_reached = true;
+        break;
+      }
+    }
+    Expect(joint_reached && goal_output.joint_command.velocity[0][0] == 0.0f &&
+               goal_output.joint_command.velocity[1][0] == 0.0f &&
+               goals.goal_status() == ArmGoalStatus::kHolding,
+           "joint target goal reaches the endpoint at rest");
+
+    const auto target_pose =
+        mr::robotics::arm::kinematics::ForwardKinematics(controller_model,
+                                                         goal_feedback.position);
+    Expect(goals.SubmitJointPoseTarget(target_pose, goal_feedback),
+           "joint-space pose target resolves through IK");
+    Expect(goals.mode() == ArmGoalMode::kJointPose &&
+               goals.pose_target_valid() && goals.ik_result_valid(),
+           "joint-space pose target stores the resolved pose and IK result");
+    goal_output = goals.Update(goal_feedback, 0.002f);
+    Expect(goal_output.status == Status::kOk && goal_output.reached &&
+               goals.goal_status() == ArmGoalStatus::kHolding,
+           "joint-space pose target reuses the quintic endpoint path");
+
+    mr::robotics::arm::PoseGoal relative{};
+    relative.frame = mr::robotics::arm::PoseGoalFrame::kCurrentToolRelative;
+    Expect(goals.SubmitJointPoseGoal(relative, goal_feedback),
+           "zero current-tool-relative pose resolves and solves IK");
+    goal_output = goals.Update(goal_feedback, 0.002f);
+    Expect(goal_output.status == Status::kOk && goal_output.reached,
+           "current-tool-relative pose goal still uses fixed-target planning");
+
+    Expect(goals.SubmitCartesianPoseTarget(target_pose),
+           "Cartesian pose target is accepted");
+    Expect(goals.mode() == ArmGoalMode::kCartesianPose,
+           "Cartesian pose target selects the Cartesian-planner mode");
+    goal_output = goals.Update(goal_feedback, 0.002f);
+    Expect(goal_output.status == Status::kOk && goal_output.reached &&
+               goals.goal_status() == ArmGoalStatus::kHolding,
+           "Cartesian pose target finishes through CartesianPlanner");
+
+    mr::robotics::arm::JointVector<2> follow_target{};
+    follow_target[0][0] = 0.5f;
+    follow_target[1][0] = 0.1f;
+    mr::robotics::arm::JointVector<2> follow_velocity{};
+    follow_velocity[0][0] = 0.2f;
+    follow_velocity[1][0] = -0.1f;
+    Expect(goals.SubmitJointFollowTarget(follow_target, follow_velocity),
+           "custom-controller joint sample is accepted");
+    goal_output = goals.Update(goal_feedback, 0.002f);
+    Expect(goal_output.status == Status::kOk &&
+               goals.mode() == ArmGoalMode::kJointFollow &&
+               goals.goal_status() == ArmGoalStatus::kMoving,
+           "custom-controller mode tracks a moving joint target");
+
+    goals.SetMode(ArmGoalMode::kHold);
+    goal_output = goals.Update(goal_feedback, 0.002f);
+    Expect(goal_output.status == Status::kOk &&
+               goals.goal_status() == ArmGoalStatus::kHolding,
+           "hold mode keeps the measured posture");
+    goals.SetMode(ArmGoalMode::kDisabled);
+    goal_output = goals.Update(goal_feedback, 0.002f);
+    Expect(goal_output.joint_command.mode ==
+               mr::robotics::arm::JointCommandMode::kDisabled &&
+               goals.goal_status() == ArmGoalStatus::kDisabled,
+           "disabled mode emits a disabled joint command");
+  }
 
   if (failures != 0) {
     std::printf("arm host tests failed: %d\n", failures);

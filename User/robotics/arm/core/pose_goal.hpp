@@ -22,7 +22,8 @@ struct PoseGoal {
 
 // Converts a goal into a fixed pose in the arm base frame. For a relative goal,
 // xyz and RPY describe a transform from the current tool frame to the target.
-// current_tool_pose is ignored for base-absolute goals.
+// current_tool_pose is ignored for base-absolute goals. Resolve this once when
+// the goal is accepted, then plan the resulting fixed pose as a normal goal.
 [[nodiscard]] inline bool ResolvePoseGoalToBase(const PoseGoal& goal,
                                                 const core::Transform& current_tool_pose,
                                                 core::Transform* base_goal) {

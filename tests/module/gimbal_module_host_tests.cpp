@@ -19,7 +19,7 @@ struct FakeActuator final : mr::motor::IMotor {
   bool pending = false;
   mr::motor::MotorState state{};
   FakeActuator() { state.online = state.feedback_valid = state.position_valid = true; }
-  float target = 0, target_velocity = 0, kp = 0, kd = 0;
+  float target = 0, target_velocity = 0, torque = 0, kp = 0, kd = 0;
   int8_t Register() override { ++registered; return register_result; }
   int8_t Enable() override {
     ++enabled;
@@ -32,7 +32,8 @@ struct FakeActuator final : mr::motor::IMotor {
   int8_t CommitCommand() override { ++commits; pending = false; return commit_result; }
   bool HasPendingCommand() const override { return pending; }
   void ClearPendingCommand() override { pending = false; }
-  int8_t SetMIT(float position, float velocity, float p, float d, float) override {
+  int8_t SetMIT(float position, float velocity, float p, float d, float t) override {
+    torque = t;
     ++writes; target = position; target_velocity = velocity;
     kp = p; kd = d; pending = true; return set_result;
   }
@@ -366,6 +367,28 @@ void TestCyclicYaw() {
   assert(Near(pitch.target, 0.75f));
 }
 
+void TestTorqueAcrossTurns() {
+  FakeActuator yaw, pitch;
+  YawPitchGimbal gimbal;
+  auto config = TwoConfig(yaw, pitch);
+  config.limits[0].cyclic = true;
+  config.torque_control = [](const void*, std::size_t, float error, const mr::motor::MotorState& state) {
+    return 0.5f * (60.0f * error - state.velocity_rad_s);
+  };
+  assert(gimbal.Register(config) == Status::kOk);
+  assert(gimbal.Enable() == Status::kOk);
+  for (float sign : {-1.0f, 1.0f}) {
+    for (float offset : {-0.025f, 0.025f, 0.075f}) {
+      yaw.state.position_rad = sign * (4.0f * mr::component::math::kPi + offset);
+      yaw.state.velocity_rad_s = sign * 0.2f;
+      assert(gimbal.SetTarget({sign * 0.05f, 0.0f}) == Status::kOk);
+      assert(gimbal.Update(0.002f) == Status::kOk);
+      assert(yaw.target == 0 && yaw.kp == 0 && yaw.kd == config.gains[0].kd);
+      assert(std::fabs(yaw.torque - sign * (30 * (0.05f - offset) - 0.1f)) < 1e-4f);
+    }
+  }
+}
+
 void TestDegradedFeedback() {
   FakeActuator yaw, p1, p2;
   YawPitchPitchGimbal g;
@@ -494,6 +517,7 @@ int main() {
   TestTransitionRequiresFeedbackAndSettling();
   TestConfiguration();
   TestCyclicYaw();
+  TestTorqueAcrossTurns();
   TestDegradedFeedback();
   TestStrictFeedback();
   TestFaults();
