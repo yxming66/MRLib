@@ -293,6 +293,16 @@ class Chassis final {
       EnterFault();
       return plan;
     }
+    // 单轮离线只隔离该轮；反馈恢复后持续重试使能，下一拍再恢复力矩输出。
+    for (std::size_t index = 0; index < kWheelCount; ++index) {
+      if (!motor_registered_[index] || motor_enabled_[index]) continue;
+      if (!feedback_.wheels[index].online) continue;
+      if (motors_[index]->Enable() == 0) {
+        motor_enabled_[index] = true;
+        feedback_.health.enabled_mask |= 1u << index;
+        feedback_.health.fault_mask &= ~(1u << index);
+      }
+    }
     std::array<float, kWheelCount> wheel_torques{};
     const bool position_hold = feedback_.valid && wheel_position_hold_.Update(
         feedback_.wheels, IsZeroCommand(command_), dt_s, wheel_torques);
