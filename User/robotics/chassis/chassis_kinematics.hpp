@@ -4,6 +4,7 @@
 
 #include "robotics/chassis/front_omni_rear_mecanum_chassis.hpp"
 #include "robotics/chassis/mecanum_chassis.hpp"
+#include "robotics/chassis/omni_chassis.hpp"
 #include "robotics/chassis/types.hpp"
 
 namespace mr::robotics::chassis {
@@ -12,6 +13,7 @@ namespace mr::robotics::chassis {
 enum class ChassisModel : uint8_t {
   kMecanum = 0,
   kFrontOmniRearMecanum = 1,
+  kOmni = 2,
 };
  
 struct ChassisGeometry {
@@ -46,6 +48,10 @@ class ChassisKinematics final {
         front_omni_rear_mecanum_.SetGeometry(
             {config.geometry.wheelbase_m, config.geometry.trackwidth_m});
         return front_omni_rear_mecanum_.IsValid();
+      case ChassisModel::kOmni:
+        omni_.SetGeometry(
+            {config.geometry.wheelbase_m, config.geometry.trackwidth_m});
+        return omni_.IsValid();
       default:
         return false;
     }
@@ -59,6 +65,8 @@ class ChassisKinematics final {
         return mecanum_.IsValid();
       case ChassisModel::kFrontOmniRearMecanum:
         return front_omni_rear_mecanum_.IsValid();
+      case ChassisModel::kOmni:
+        return omni_.IsValid();
       default:
         return false;
     }
@@ -72,6 +80,8 @@ class ChassisKinematics final {
       case ChassisModel::kFrontOmniRearMecanum:
         return front_omni_rear_mecanum_.InverseKinematics(body_velocity,
                                                           wheel_speeds);
+      case ChassisModel::kOmni:
+        return omni_.InverseKinematics(body_velocity, wheel_speeds);
       default:
         wheel_speeds = {};
         return false;
@@ -86,6 +96,8 @@ class ChassisKinematics final {
       case ChassisModel::kFrontOmniRearMecanum:
         return front_omni_rear_mecanum_.ForwardKinematics(wheel_speeds,
                                                            body_velocity);
+      case ChassisModel::kOmni:
+        return omni_.ForwardKinematics(wheel_speeds, body_velocity);
       default:
         body_velocity = {};
         return false;
@@ -106,6 +118,7 @@ class ChassisKinematics final {
   ChassisModel model_ = ChassisModel::kMecanum;
   MecanumChassis mecanum_{};
   FrontOmniRearMecanumChassis front_omni_rear_mecanum_{};
+  OmniChassis omni_{};
 };
 
 }  // namespace mr::robotics::chassis

@@ -63,6 +63,23 @@ void TestFrontOmniRearMecanum() {
          "front omni rear mecanum should round trip");
 }
 
+void TestOmni() {
+  ChassisKinematics model;
+  Expect(model.Configure({ChassisModel::kOmni, {0.204f, 0.204f}}),
+         "omni configuration should be valid");
+  const PlanarVelocity command{0.8f, -0.3f, 0.6f};
+  WheelSpeeds wheels{};
+  Expect(model.InverseKinematics(command, wheels),
+         "omni inverse kinematics should succeed");
+  PlanarVelocity recovered{};
+  Expect(model.ForwardKinematics(wheels, recovered),
+         "omni forward kinematics should succeed");
+  Expect(Near(recovered.vx_mps, command.vx_mps) &&
+             Near(recovered.vy_mps, command.vy_mps) &&
+             Near(recovered.wz_rad_s, command.wz_rad_s),
+         "omni forward and inverse kinematics should round trip");
+}
+
 void TestInvalidConfiguration() {
   ChassisKinematics model;
   Expect(!model.Configure({ChassisModel::kMecanum, {0.0f, 0.0f}}),
@@ -85,6 +102,7 @@ void TestInvalidConfiguration() {
 int main() {
   TestMecanum();
   TestFrontOmniRearMecanum();
+  TestOmni();
   TestInvalidConfiguration();
   if (failures != 0) {
     std::printf("%d chassis host test(s) failed\n", failures);

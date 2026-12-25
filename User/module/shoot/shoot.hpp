@@ -80,7 +80,9 @@ struct Config {
   float shot_detect_suspected_time_s = 0.0005f;
   float friction_ready_ratio = 0.95f;
   HeatConfig heat{};
-  uint32_t feedback_timeout_ms = 20;
+  uint32_t feedback_timeout_ms = 100;
+  // 为 true 时单个电机离线只停止该电机；摩擦轮齐全才允许拨弹。
+  bool continue_on_motor_failure = false;
 };
 
 struct MotorFeedback {
@@ -220,9 +222,11 @@ class Shoot final {
     const Status feedback_result = ReadFeedback(now_ms);
     if (feedback_result != Status::kOk) return feedback_result;
     for (std::size_t i = 0; i < config_.friction_count + 1; ++i) {
+      if (!(feedback_.health.valid_mask & (1u << i))) continue;
       if (At(i)->Enable() != DEVICE_OK) {
         feedback_.health.fault_mask |= 1u << i;
-        return DeviceFailure();
+        if (!config_.continue_on_motor_failure) return DeviceFailure();
+        continue;
       }
       feedback_.health.enabled_mask |= 1u << i;
     }
@@ -261,8 +265,7 @@ class Shoot final {
   }
 
   Status Update(float dt_s, uint32_t now_ms, const Command& command) {
-    if (lifecycle_ != Lifecycle::kEnabled || !feedback_.valid)
-      return Status::kInvalidState;
+    if (lifecycle_ != Lifecycle::kEnabled) return Status::kInvalidState;
     feedback_.health.submitted_mask = 0;
     if (!FeedbackFresh(now_ms)) return StaleFeedback();
     if (!Finite(dt_s) || dt_s < 1.0e-6f || dt_s > 1.0f ||
@@ -273,13 +276,20 @@ class Shoot final {
     dt_s_ = dt_s;
     now_s_ += dt_s;
     UpdateHeat(dt_s);
-    const bool ready = command.ready && command.mode != Mode::kSafe;
-    if (!ready) StopFeeding(command.mode);
+    const uint32_t friction_mask = (1u << config_.friction_count) - 1u;
+    const bool all_friction =
+        (feedback_.health.valid_mask & friction_mask) == friction_mask;
+    const bool trigger_valid =
+        (feedback_.health.valid_mask & (1u << config_.friction_count)) != 0;
+    const bool base_ready = command.ready && command.mode != Mode::kSafe;
+    const bool feed_ready = base_ready && all_friction && trigger_valid;
+    if (!feed_ready) StopFeeding(command.mode);
     else if (jam_state_ == JamState::kRecovering) CheckRecovery();
     else UpdateFeeding(command);
     last_fire_ = command.fire;
     debug_.mode = command.mode;
-    if (!StageFriction(ready) || !StageTrigger(debug_.trigger_target_position_rad))
+    if (!StageFriction(base_ready) ||
+        !StageTrigger(debug_.trigger_target_position_rad))
       return DeviceFailure();
     return Status::kOk;
   }
@@ -347,7 +357,8 @@ class Shoot final {
       health.fault_mask |= 1u << i;
       sample.online = false;
     }
-    return health.valid_mask == AllMotors();
+    if (health.valid_mask == AllMotors()) return true;
+    return config_.continue_on_motor_failure && health.valid_mask != 0;
   }
 
   Status StaleFeedback() {
@@ -383,7 +394,15 @@ class Shoot final {
       sample = {state.position_rad, state.velocity_rad_s, rpm, state.torque_nm,
                 current, state.temperature_c, state.last_feedback_tick, true};
     }
-    if (health.valid_mask != AllMotors()) return StaleFeedback();
+    if (health.valid_mask != AllMotors()) {
+      if (!config_.continue_on_motor_failure) return StaleFeedback();
+      feedback_.valid = false;
+      if (lifecycle_ == Lifecycle::kEnabled)
+        health.enabled_mask |= health.valid_mask;
+      if (health.valid_mask & (1u << config_.friction_count))
+        debug_.trigger_target_position_rad = TriggerDiskPosition();
+      return Status::kOk;
+    }
     if (!feedback_.valid) debug_.trigger_target_position_rad = TriggerDiskPosition();
     feedback_.valid = true;
     return Status::kOk;
@@ -623,19 +642,40 @@ class Shoot final {
 
   bool StageFriction(bool enabled) {
     for (std::size_t i = 0; i < config_.friction_count; ++i) {
+      if (!(feedback_.health.valid_mask & (1u << i))) {
+        friction_velocity_[i] = 0.0f;
+        MrPid_Reset(&friction_pid_[i], 0);
+        ResetFilter(friction_input_[i], 0);
+        ResetFilter(friction_output_[i], 0);
+        At(i)->ClearPendingCommand();
+        continue;
+      }
       const auto raw = ApplyFilter(friction_input_[i], feedback_.friction[i].velocity_rpm);
       friction_velocity_[i] = raw;
       const float target = enabled ? config_.friction_target_rpm[i] : 0.0f;
       MrPidStep step = MrPid_Update(&friction_pid_[i], target, raw, 0, dt_s_);
       if (!step.valid) return false;
       const float torque = ApplyFilter(friction_output_[i], step.output);
-      if (!StageTorque(i, torque)) return false;
+      if (!StageTorque(i, torque)) {
+        if (!config_.continue_on_motor_failure) return false;
+        At(i)->ClearPendingCommand();
+        (void)At(i)->Relax();
+      }
     }
     return true;
   }
 
   bool StageTrigger(float target_position) {
     debug_.trigger_target_position_rad = target_position;
+    if (!(feedback_.health.valid_mask & (1u << config_.friction_count))) {
+      MrPid_Reset(&trigger_position_pid_, 0);
+      MrPid_Reset(&trigger_velocity_pid_, 0);
+      ResetFilter(trigger_position_input_, 0);
+      ResetFilter(trigger_velocity_input_, 0);
+      ResetFilter(trigger_output_, 0);
+      At(config_.friction_count)->ClearPendingCommand();
+      return true;
+    }
     const float position = ApplyFilter(trigger_position_input_, TriggerDiskPosition());
     MrPidStep position_step = MrPid_Update(&trigger_position_pid_, target_position, position, 0, dt_s_);
     if (!position_step.valid) return false;
@@ -646,7 +686,12 @@ class Shoot final {
         debug_.trigger_position_output_rad_s, velocity, 0, dt_s_);
     if (!velocity_step.valid) return false;
     debug_.trigger_torque_output_nm = ApplyFilter(trigger_output_, velocity_step.output);
-    return StageTorque(config_.friction_count, debug_.trigger_torque_output_nm);
+    if (!StageTorque(config_.friction_count, debug_.trigger_torque_output_nm)) {
+      if (!config_.continue_on_motor_failure) return false;
+      At(config_.friction_count)->ClearPendingCommand();
+      (void)At(config_.friction_count)->Relax();
+    }
+    return true;
   }
 
   bool StageTorque(std::size_t i, float torque) {
@@ -686,7 +731,7 @@ class Shoot final {
       if (!(feedback_.health.registered_mask & (1u << i))) continue;
       if (At(i)->Relax() != DEVICE_OK) {
         feedback_.health.fault_mask |= 1u << i;
-        ok = false;
+        if (!config_.continue_on_motor_failure) ok = false;
       }
     }
     feedback_.health.enabled_mask = 0;
