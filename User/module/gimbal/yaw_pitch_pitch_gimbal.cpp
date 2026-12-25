@@ -127,7 +127,8 @@ bool YawPitchPitchGimbal::IsLevel() const {
 Status YawPitchPitchGimbal::Update(float dt_s) {
   const Status result = joints_.BeginUpdate(dt_s);
   if (result != Status::kOk) return result;
-  // 调平必须同时知道两个 pitch。折叠还要求 yaw 到位；缺轴时不累计稳定时间。
+  // 调平/姿态需要两个 pitch；折叠还要求 yaw。缺轴时不累计稳定时间，
+  // 但非折叠模式下 yaw 仍可独立响应，离线侧只是被模块跳过。
   const auto& measured = feedback();
   const uint32_t required = mode_ == Mode::kFolded ? 0x7u : 0x6u;
   const auto recovered = joints_.recovered_mask();
@@ -141,12 +142,19 @@ Status YawPitchPitchGimbal::Update(float dt_s) {
     target_velocity_rad_s_ = {};
     target_acceleration_rad_s2_ = {};
   }
-  if (!measured.health.ready(required)) {
+  if (mode_ == Mode::kFolded && !measured.health.ready(required)) {
     transition_requested_ = true;
     settled_s_ = 0;
     stage_ = Stage::kInactive;
     auto hold = measured.angles;
-    if (mode_ != Mode::kFolded && measured.health.ready(1u)) hold[0] = target_.yaw_rad;
+    return joints_.WriteOutput(hold);
+  }
+  if (mode_ != Mode::kFolded && !measured.health.ready(required)) {
+    transition_requested_ = true;
+    settled_s_ = 0;
+    stage_ = Stage::kInactive;
+    auto hold = measured.angles;
+    if (measured.health.ready(1u)) hold[0] = target_.yaw_rad;
     return joints_.WriteOutput(hold);
   }
   if (transition_requested_) BeginTransition();
