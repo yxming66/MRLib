@@ -38,6 +38,17 @@ typedef struct {
   BSP_GPIO_t gyro_int;
 } BMI088_Config_t;
 
+typedef struct {
+  volatile uint32_t stage;
+  volatile int8_t last_result;
+  volatile uint8_t accel_chip_id;
+  volatile uint8_t gyro_chip_id;
+  volatile uint8_t spi_valid;
+  volatile uint8_t pins_valid;
+} BMI088_Debug_t;
+
+extern BMI088_Debug_t g_bmi088_debug;
+
 /* Single instance/task, exclusive SPI bus. Config is copied, calibration stays
  * valid. Board supplies two output CS and two EXTI inputs, initially masked.
  * No heap allocation. Does not support runtime rebinding or a second instance. */

@@ -37,6 +37,7 @@ struct AxisConfig {
   // 可选板级力矩控制：输入轴号、限位或环形处理后的角差和反馈，返回 N·m。
   float (*torque_control)(const void*, std::size_t, float, const motor::MotorState&) = nullptr;
   const void* control_context = nullptr;
+  uint32_t torque_control_mask = UINT32_MAX;
 };
 
 // 轴组最近一次下发/记录的运动命令。加速度用于保留轨迹信息；当前 MIT 电机接口只消费位置和速度。

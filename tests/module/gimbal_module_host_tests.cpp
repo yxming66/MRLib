@@ -230,6 +230,26 @@ void TestFoldYawAndLevelThenPitchZero() {
   assert(Near(yaw.target, 0) && Near(p1.target, 0) && Near(p2.target, 0));
 }
 
+void TestFoldYawUsesNearestEquivalentZero() {
+  constexpr float kTwoPi = 6.2831853071795864769f;
+  FakeActuator yaw, p1, p2;
+  yaw.state.position_rad = 6.0f;
+  YawPitchPitchGimbal gimbal;
+  auto config = ThreeConfig(yaw, p1, p2);
+  config.limits[0] = {-kTwoPi, kTwoPi, false};
+  config.transition_joint_speed_rad_s = 1000.0f;
+  assert(gimbal.Register(config) == Status::kOk);
+  assert(gimbal.Enable() == Status::kOk);
+  assert(gimbal.Update(0.01f) == Status::kOk);
+  for (int i = 0; i < 30 && gimbal.stage() != YawPitchPitchGimbal::Stage::kFolded; ++i) {
+    yaw.state.position_rad = yaw.target;
+    p1.state.position_rad = p1.target;
+    p2.state.position_rad = p2.target;
+    assert(gimbal.Update(0.01f) == Status::kOk);
+  }
+  assert(gimbal.stage() == YawPitchPitchGimbal::Stage::kFolded);
+  assert(Near(yaw.target, kTwoPi));
+}
 void TestTransitionRequiresFeedbackAndSettling() {
   FakeActuator yaw, p1, p2;
   YawPitchPitchGimbal gimbal;
@@ -484,6 +504,7 @@ int main() {
   TestThreeAxisModes();
   TestVisionPitchTracksDuringPostureTransition();
   TestFoldYawAndLevelThenPitchZero();
+  TestFoldYawUsesNearestEquivalentZero();
   TestTransitionRequiresFeedbackAndSettling();
   TestConfiguration();
   TestCyclicYaw();

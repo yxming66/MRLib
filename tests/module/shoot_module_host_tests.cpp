@@ -296,6 +296,65 @@ void TestJamRecovery() {
   assert(shoot.debug().jam_state == JamState::kNormal);
 }
 
+void TestBrakeAndRearm(bool stay_ready) {
+  FakeMotor a, b, t;
+  Shoot shoot;
+  auto c = MakeConfig();
+  c.require_friction_speed = c.continue_on_motor_failure = true;
+  c.trigger_position_cutoff_hz = c.trigger_velocity_cutoff_hz = c.trigger_output_cutoff_hz = 30;
+  c.trigger_velocity_pid.gains.i = 0.05f;
+  c.shot_frequency_hz = 7;
+  c.trigger_teeth_per_revolution = 5;
+  uint32_t now = 1;
+  a.SetOnline(now); b.SetOnline(now); t.SetOnline(now);
+  assert(shoot.Register(c, MakeDevices(a,b,t)) == Status::kOk);
+  assert(shoot.Enable(now) == Status::kOk);
+  auto tick = [&](bool ready, bool fire) {
+    ++now;
+    Feed(shoot, a, b, t, now);
+    assert(shoot.Update(0.001f, now, {Mode::kContinuous, ready, fire}) == Status::kOk);
+  };
+  tick(true,false);
+  a.velocity_rpm = 100;
+  b.velocity_rpm = -100;
+  for (int i = 0; i < 160; ++i) tick(true,true);
+  assert(!shoot.debug().friction_at_speed && shoot.debug().trigger_target_position_rad == 0);
+  tick(true,false);
+  b.velocity_rpm = 100;
+  tick(true,false);
+  assert(shoot.debug().trigger_target_position_rad == 0);
+  b.velocity_rpm = 94;
+  tick(true,true);
+  assert(shoot.debug().trigger_target_position_rad == 0);
+  b.velocity_rpm = 95;
+  for (int i = 0; i < 20; ++i) tick(true,true);
+  assert(shoot.debug().trigger_target_position_rad > 1 && t.torque_command > 0);
+  t.state.velocity_rad_s = 6;
+  for (int i = 0; i < 10; ++i) {
+    t.state.position_rad += 0.006f;
+    tick(stay_ready,false);
+    assert(shoot.debug().trigger_braking && t.torque_command < 0);
+    assert(shoot.debug().trigger_position_output_rad_s == 0);
+    assert(shoot.debug().trigger_target_position_rad == t.state.position_rad);
+  }
+  t.state.velocity_rad_s = 0;
+  for (int i = 0; i < 12; ++i) tick(stay_ready,false);
+  assert(!shoot.debug().trigger_braking && fabsf(t.torque_command) < 1e-4f);
+  t.state.position_rad += 0.1f;
+  for (int i = 0; i < 20; ++i) tick(stay_ready,false);
+  assert(t.torque_command < 0);
+  t.update_result = DEVICE_ERR;
+  tick(true,true);
+  assert(shoot.feedback().health.submitted_mask == 3);
+  t.update_result = DEVICE_OK;
+  t.state.position_rad = 12;
+  for (int i = 0; i < 180; ++i) tick(true,true);
+  assert(shoot.debug().trigger_target_position_rad == 12 && fabsf(t.torque_command) < 0.001f);
+  tick(true,false);
+  tick(true,true);
+  assert(shoot.debug().trigger_target_position_rad > 13);
+}
+
 void TestMotorAdapterUsesConfiguredOutputAxis() {
   mr::motor::MotorInstanceConfig<mr::motor::MotorKind::RM> config{};
   mr::motor::RmM3508Motor motor(config, {2.0f});
@@ -315,6 +374,8 @@ int main() {
   TestPartialFeedbackKeepsTriggerHoldTarget();
   TestSingleShot();
   TestJamRecovery();
+  TestBrakeAndRearm(true);
+  TestBrakeAndRearm(false);
   TestMotorAdapterUsesConfiguredOutputAxis();
   std::puts("Shoot module host tests passed");
   return 0;
