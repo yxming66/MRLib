@@ -168,6 +168,7 @@ struct Debug {
   float trigger_target_position_rad = 0.0f;
   float trigger_position_output_rad_s = 0.0f;
   float trigger_torque_output_nm = 0.0f;
+  std::array<float, kMaxFrictionMotors> friction_torque_output_nm{};
   float friction_average_velocity_rpm = 0.0f;
   float friction_velocity_drop_rpm = 0.0f;
   float estimated_heat = 0.0f;
@@ -283,9 +284,18 @@ class Shoot final {
         (feedback_.health.valid_mask & (1u << config_.friction_count)) != 0;
     const bool base_ready = command.ready && command.mode != Mode::kSafe;
     const bool feed_ready = base_ready && all_friction && trigger_valid;
-    if (!feed_ready) StopFeeding(command.mode);
-    else if (jam_state_ == JamState::kRecovering) CheckRecovery();
-    else UpdateFeeding(command);
+    if (!feed_ready) {
+      StopFeeding();
+    } else {
+      // 初始化拨弹控制器时以当前反馈作为滤波器状态，避免位置反馈从零启动。
+      if (!feed_ready_) {
+        debug_.trigger_target_position_rad = TriggerDiskPosition();
+        ResetTriggerControllers(TriggerDiskPosition(), feedback_.trigger.velocity_rad_s);
+      }
+      if (jam_state_ == JamState::kRecovering) CheckRecovery();
+      else UpdateFeeding(command);
+    }
+    feed_ready_ = feed_ready;
     last_fire_ = command.fire;
     debug_.mode = command.mode;
     if (!StageFriction(base_ready) ||
@@ -305,11 +315,13 @@ class Shoot final {
     MrBiquadState state{};
   };
 
-  void StopFeeding(Mode mode) {
-    // 安全模式只在进入时捕获一次位置，后续周期保持；撤销 ready 也终止退弹。
-    if (mode != Mode::kSafe || debug_.mode != Mode::kSafe) {
+  void StopFeeding() {
+    // ready 撤销时捕获当前位置；待机期间持续闭环锁定该位置。
+    // 不要每周期清零滤波器，否则拨弹反馈会反复从零状态启动。
+    if (feed_ready_ || !trigger_hold_initialized_) {
       debug_.trigger_target_position_rad = TriggerDiskPosition();
-      ResetControllers();
+      ResetTriggerControllers(TriggerDiskPosition(), feedback_.trigger.velocity_rad_s);
+      trigger_hold_initialized_ = true;
     }
     debug_.running_state = RunningState::kIdle;
     debug_.shots_remaining = 0;
@@ -399,8 +411,6 @@ class Shoot final {
       feedback_.valid = false;
       if (lifecycle_ == Lifecycle::kEnabled)
         health.enabled_mask |= health.valid_mask;
-      if (health.valid_mask & (1u << config_.friction_count))
-        debug_.trigger_target_position_rad = TriggerDiskPosition();
       return Status::kOk;
     }
     if (!feedback_.valid) debug_.trigger_target_position_rad = TriggerDiskPosition();
@@ -644,6 +654,7 @@ class Shoot final {
     for (std::size_t i = 0; i < config_.friction_count; ++i) {
       if (!(feedback_.health.valid_mask & (1u << i))) {
         friction_velocity_[i] = 0.0f;
+        debug_.friction_torque_output_nm[i] = 0.0f;
         MrPid_Reset(&friction_pid_[i], 0);
         ResetFilter(friction_input_[i], 0);
         ResetFilter(friction_output_[i], 0);
@@ -656,6 +667,7 @@ class Shoot final {
       MrPidStep step = MrPid_Update(&friction_pid_[i], target, raw, 0, dt_s_);
       if (!step.valid) return false;
       const float torque = ApplyFilter(friction_output_[i], step.output);
+      debug_.friction_torque_output_nm[i] = torque;
       if (!StageTorque(i, torque)) {
         if (!config_.continue_on_motor_failure) return false;
         At(i)->ClearPendingCommand();
@@ -722,6 +734,8 @@ class Shoot final {
     debug_.jam_state = jam_state_ = JamState::kNormal;
     shot_detect_ready_ = shot_drop_pending_ = false;
     last_fire_ = true;  // 恢复后先松开扳机，再接受下一次上升沿。
+    feed_ready_ = false;
+    trigger_hold_initialized_ = false;
     if (configured_) ResetControllers();
   }
   bool ReleaseMotors() {
@@ -745,10 +759,13 @@ class Shoot final {
       ResetFilter(friction_input_[i], 0);
       ResetFilter(friction_output_[i], 0);
     }
+    ResetTriggerControllers(0, 0);
+  }
+  void ResetTriggerControllers(float position, float velocity) {
     MrPid_Reset(&trigger_position_pid_, 0);
     MrPid_Reset(&trigger_velocity_pid_, 0);
-    ResetFilter(trigger_position_input_, 0);
-    ResetFilter(trigger_velocity_input_, 0);
+    ResetFilter(trigger_position_input_, position);
+    ResetFilter(trigger_velocity_input_, velocity);
     ResetFilter(trigger_output_, 0);
   }
 
@@ -783,6 +800,7 @@ class Shoot final {
   float shot_drop_since_s_ = 0, estimated_heat_ = 0, last_referee_heat_ = -1;
   // 上次发射输入、检测准备标记和待确认的弹速下降事件。
   bool last_fire_ = false, shot_detect_ready_ = false, shot_drop_pending_ = false;
+  bool feed_ready_ = false, trigger_hold_initialized_ = false;
 };
 
 }  // namespace mr::module::shoot

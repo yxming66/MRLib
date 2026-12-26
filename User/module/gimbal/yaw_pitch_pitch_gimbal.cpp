@@ -15,12 +15,12 @@ bool Within(float angle, const AxisLimits& limits) {
 }
 }
 
-// 校验本云台的姿态参数和机械可达性，然后注册底层三轴。
+// 校验折叠/高位姿态参数和机械可达性，然后注册底层三轴。
 Status YawPitchPitchGimbal::Register(const Config& config) {
   if (lifecycle() != Lifecycle::kUninitialized) return Status::kInvalidState;
   // Every posture needs pitch2=pitch1 for a level head. Never silently clamp
   // an unreachable compensation angle or expand a user's mechanical limits.
-  for (float angle : {0.0f, config.low_fire_pitch1_rad, config.high_fire_pitch1_rad})
+  for (float angle : {0.0f, config.high_fire_pitch1_rad})
     if (!Within(angle, config.limits[1]) || !Within(angle, config.limits[2]))
       return Status::kInvalidConfiguration;
   if (!Within(0.0f, config.limits[0])) return Status::kInvalidConfiguration;
@@ -59,7 +59,6 @@ Status YawPitchPitchGimbal::SetMode(Mode mode) {
     return Status::kInvalidState;
   switch (mode) {
     case Mode::kFolded:
-    case Mode::kLowFire:
     case Mode::kHighFire:
       if (mode != mode_) {
         mode_ = mode;
@@ -103,7 +102,6 @@ Status YawPitchPitchGimbal::SetTargetAcceleration(
 // 将射击模式映射到 pitch1 的姿态目标角。
 float YawPitchPitchGimbal::PostureAngle() const {
   switch (mode_) {
-    case Mode::kLowFire: return config_.low_fire_pitch1_rad;
     case Mode::kHighFire: return config_.high_fire_pitch1_rad;
     case Mode::kFolded: return 0.0f;
   }
@@ -205,7 +203,7 @@ Status YawPitchPitchGimbal::UpdateFold(float dt_s) {
   return joints_.WriteOutput(transition_command_);
 }
 
-// 低/高位姿态进入流程；可选地允许视觉在过渡中同时驱动 pitch2。
+// 高位姿态进入流程；可选地允许视觉在过渡中同时驱动 pitch2。
 Status YawPitchPitchGimbal::UpdateTransition(float dt_s) {
   const auto& actual = feedback().angles;
   const float goal = PostureAngle();

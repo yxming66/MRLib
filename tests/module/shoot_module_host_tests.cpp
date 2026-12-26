@@ -205,6 +205,35 @@ void TestFeedbackIsolationAndRearm() {
   assert(shoot.debug().running_state == RunningState::kIdle);
 }
 
+void TestPartialFeedbackKeepsTriggerHoldTarget() {
+  FakeMotor a, b, t;
+  Shoot shoot;
+  auto config = MakeConfig();
+  config.continue_on_motor_failure = true;
+  a.SetOnline(100); b.SetOnline(100); t.SetOnline(100);
+  assert(shoot.Register(config, MakeDevices(a, b, t)) == Status::kOk);
+  assert(shoot.Enable(100) == Status::kOk);
+  t.state.position_rad = 0.25f;
+  Feed(shoot, a, b, t, 102);
+  assert(shoot.Update(0.002f, 102, {Mode::kContinuous, true, false}) == Status::kOk);
+
+  a.state.online = false;
+  a.state.feedback_valid = false;
+  a.state.position_valid = false;
+  b.SetOnline(104);
+  t.state.position_rad = 0.30f;
+  t.SetOnline(104);
+  assert(shoot.UpdateFeedback(104) == Status::kOk);
+  assert(shoot.Update(0.002f, 104, {Mode::kContinuous, true, false}) == Status::kOk);
+  const float held_target = shoot.debug().trigger_target_position_rad;
+
+  b.SetOnline(106);
+  t.state.position_rad = 0.40f;
+  t.SetOnline(106);
+  assert(shoot.UpdateFeedback(106) == Status::kOk);
+  assert(shoot.Update(0.002f, 106, {Mode::kContinuous, true, false}) == Status::kOk);
+  assert(std::fabs(shoot.debug().trigger_target_position_rad - held_target) < 1.0e-5f);
+}
 void TestSingleShot() {
   FakeMotor a, b, t;
   Shoot shoot;
@@ -283,6 +312,7 @@ int main() {
   TestFeedStepAndHeatFallback();
   TestStaleFeedbackAndDeviceFailure();
   TestFeedbackIsolationAndRearm();
+  TestPartialFeedbackKeepsTriggerHoldTarget();
   TestSingleShot();
   TestJamRecovery();
   TestMotorAdapterUsesConfiguredOutputAxis();

@@ -197,7 +197,6 @@ inline constexpr float kMitPositionRangeRad = 12.56637f;  // MIT 位置编码的
 inline constexpr float kMitVelocityRangeRadS = 30.0f;  // MIT 速度编码的单侧量程（rad/s）
 inline constexpr float kMitTorqueRangeNm = 10.0f;  // MIT 力矩编码的单侧量程（N·m）
 inline constexpr bool kUseNucTrajectory = true;  // false 时仅用 NUC 目标角作为 MIT 位置目标。
-inline constexpr float kLowFirePitch1Rad = 0.35f;  // 低位姿态的一级俯仰目标角（rad）
 inline constexpr float kHighFirePitch1Rad = 1.05f;  // 高位姿态的一级俯仰目标角（rad）
 inline constexpr float kTransitionJointSpeedRadS = 4.0f;  // 切换姿态时关节目标角速度（rad/s）
 inline constexpr float kPositionToleranceRad = 0.2f;  // 姿态到位的角度容差（rad）
