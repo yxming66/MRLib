@@ -1,5 +1,7 @@
 D:/STM32Projects_HAL/general_infantry/libraries/MRLib/build-host-gimbal-lib/CMakeFiles/mr_component_mrlink.dir
 D:/STM32Projects_HAL/general_infantry/libraries/MRLib/build-host-gimbal-lib/CMakeFiles/mr_robotics_core.dir
+D:/STM32Projects_HAL/general_infantry/libraries/MRLib/build-host-gimbal-lib/CMakeFiles/mr_module_attitude.dir
+D:/STM32Projects_HAL/general_infantry/libraries/MRLib/build-host-gimbal-lib/CMakeFiles/mr_module_gimbal.dir
 D:/STM32Projects_HAL/general_infantry/libraries/MRLib/build-host-gimbal-lib/CMakeFiles/mr_module_audio.dir
 D:/STM32Projects_HAL/general_infantry/libraries/MRLib/build-host-gimbal-lib/CMakeFiles/mr_module_cloudmusic.dir
 D:/STM32Projects_HAL/general_infantry/libraries/MRLib/build-host-gimbal-lib/CMakeFiles/mr_component_timer.dir
