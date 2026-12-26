@@ -8,6 +8,16 @@ namespace {
 float Approach(float current, float goal, float step) {
   return current + std::clamp(goal - current, -step, step);
 }
+float NearestEquivalentZero(float angle, const AxisLimits& limits) {
+  constexpr float kTwoPi = 6.2831853071795864769f;
+  float turns = std::round(angle / kTwoPi);
+  if (!limits.cyclic) {
+    const float min_turn = std::ceil(limits.min_rad / kTwoPi);
+    const float max_turn = std::floor(limits.max_rad / kTwoPi);
+    turns = std::clamp(turns, min_turn, max_turn);
+  }
+  return turns * kTwoPi;
+}
 // 检查角度有限且位于机械限位内；配置校验阶段不做静默限幅。
 bool Within(float angle, const AxisLimits& limits) {
   if (limits.cyclic) return component::math::is_finite_scalar(angle);
@@ -111,6 +121,7 @@ float YawPitchPitchGimbal::PostureAngle() const {
 // 以当前关节反馈初始化过渡命令，避免模式切换时目标突然跳变。
 void YawPitchPitchGimbal::BeginTransition() {
   transition_command_ = feedback().angles;
+  fold_yaw_target_rad_ = NearestEquivalentZero(feedback().angles[0], config_.limits[0]);
   settled_s_ = 0.0f;
   stage_ = mode_ == Mode::kFolded ? Stage::kFoldYaw : Stage::kLeveling;
   transition_requested_ = false;
@@ -118,7 +129,12 @@ void YawPitchPitchGimbal::BeginTransition() {
 
 // 两个俯仰轴方向相反，使用头部合成角判断是否水平。
 bool YawPitchPitchGimbal::IsLevel() const {
-  return std::fabs(head_pitch_rad()) <= config_.position_tolerance_rad;
+  const auto& limits = config_.limits[2];
+  const float reachable_pitch2 = limits.cyclic
+      ? feedback().angles[1]
+      : std::clamp(feedback().angles[1], limits.min_rad, limits.max_rad);
+  return std::fabs(feedback().angles[1] - reachable_pitch2) <=
+         config_.position_tolerance_rad;
 }
 
 // 每周期先由 AxisGroup 更新反馈，再按工作、折叠或姿态过渡状态计算输出。
@@ -160,7 +176,7 @@ Status YawPitchPitchGimbal::Update(float dt_s) {
     return joints_.WriteOutput({target_.yaw_rad, PostureAngle(), target_.pitch2_rad},
                                target_velocity_rad_s_, target_acceleration_rad_s2_);
   if (stage_ == Stage::kFolded)
-    return joints_.WriteOutput({0.0f, 0.0f, 0.0f});
+    return joints_.WriteOutput({fold_yaw_target_rad_, 0.0f, 0.0f});
   if (mode_ == Mode::kFolded) return UpdateFold(dt_s);
   return UpdateTransition(dt_s);
 }
@@ -169,10 +185,10 @@ Status YawPitchPitchGimbal::Update(float dt_s) {
 Status YawPitchPitchGimbal::UpdateFold(float dt_s) {
   const auto& actual = feedback().angles;
   const float tolerance = config_.position_tolerance_rad;
-  transition_command_[0] = Approach(transition_command_[0], 0.0f,
+  transition_command_[0] = Approach(transition_command_[0], fold_yaw_target_rad_,
                                      config_.transition_joint_speed_rad_s * dt_s);
-  const bool yaw_ready = std::fabs(transition_command_[0]) < 1.0e-6f &&
-      std::fabs(actual[0]) <= tolerance;
+  const bool yaw_ready = std::fabs(transition_command_[0] - fold_yaw_target_rad_) < 1.0e-6f &&
+      std::fabs(actual[0] - fold_yaw_target_rad_) <= tolerance;
   const bool level = std::fabs(head_pitch_rad()) <= tolerance;
   if (stage_ == Stage::kFoldYaw) {
     // Return yaw and level the head concurrently; hold pitch1 until both settle.
@@ -195,8 +211,8 @@ Status YawPitchPitchGimbal::UpdateFold(float dt_s) {
           std::fabs(actual[i]) <= tolerance;
     settled_s_ = ready ? settled_s_ + dt_s : 0.0f;
     if (settled_s_ >= config_.settle_time_s) {
-      target_ = {};
-      transition_command_ = {};
+      target_ = {fold_yaw_target_rad_, 0.0f, 0.0f};
+      transition_command_ = {fold_yaw_target_rad_, 0.0f, 0.0f};
       stage_ = Stage::kFolded;
     }
   }

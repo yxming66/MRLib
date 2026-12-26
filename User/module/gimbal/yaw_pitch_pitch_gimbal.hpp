@@ -112,6 +112,8 @@ class YawPitchPitchGimbal final {
   bool pitch2_transition_control_ = false;
   // 状态机逐周期平滑推进的内部三轴命令。
   std::array<float, 3> transition_command_{};
+  // 折叠时选择的最近等价 yaw 零点（输出轴角，rad）。
+  float fold_yaw_target_rad_ = 0.0f;
   // 姿态处于容差范围内的累计稳定时间。
   float settled_s_ = 0.0f;
 };

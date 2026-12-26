@@ -94,6 +94,7 @@ static osThreadId_t thread_alert;
 static bool inited = false;
 static bool init_locked; // Failed HAL abort retains callbacks until reset.
 static BMI088_Config_t hardware;
+BMI088_Debug_t g_bmi088_debug;
 
 static BSP_GPIO_t BMI_ChipSelect(BMI_Device_t dv) {
   return dv == BMI_ACCL ? hardware.accl_cs : hardware.gyro_cs;
@@ -187,10 +188,18 @@ static bool BMI088_ValidPin(BSP_GPIO_t pin, BSP_GPIO_Mode_t mode) {
 }
 int8_t BMI088_Init(BMI088_t *bmi088, const BMI088_Cali_t *cali,
                    const BMI088_Config_t *config) {
+  memset(&g_bmi088_debug, 0, sizeof(g_bmi088_debug));
+  g_bmi088_debug.stage = 1;
   if (!bmi088 || !cali || !config) return DEVICE_ERR_NULL;
   if (inited || init_locked) return DEVICE_ERR_INITED;
   bmi088->header.online = false;
-  if (!BSP_SPI_GetHandle(config->spi) ||
+  g_bmi088_debug.spi_valid = BSP_SPI_GetHandle(config->spi) != NULL;
+  g_bmi088_debug.pins_valid =
+      BMI088_ValidPin(config->accl_cs, BSP_GPIO_OUTPUT) &&
+      BMI088_ValidPin(config->gyro_cs, BSP_GPIO_OUTPUT) &&
+      BMI088_ValidPin(config->accl_int, BSP_GPIO_EXTI) &&
+      BMI088_ValidPin(config->gyro_int, BSP_GPIO_EXTI);
+  if (!g_bmi088_debug.spi_valid || !g_bmi088_debug.pins_valid ||
       !BMI088_ValidPin(config->accl_cs, BSP_GPIO_OUTPUT) ||
       !BMI088_ValidPin(config->gyro_cs, BSP_GPIO_OUTPUT) ||
       !BMI088_ValidPin(config->accl_int, BSP_GPIO_EXTI) ||
@@ -208,6 +217,7 @@ int8_t BMI088_Init(BMI088_t *bmi088, const BMI088_Cali_t *cali,
   thread_alert = caller;
   if (BSP_SPI_RegisterCallback(hardware.spi, BSP_SPI_RX_CPLT_CB,
                                BMI088_RxCpltCallback) != BSP_OK) goto fail;
+  g_bmi088_debug.stage = 2;
   claimed |= 1u;
   if (BSP_SPI_RegisterCallback(hardware.spi, BSP_SPI_ERROR_CB,
                                BMI088_ErrorCallback) != BSP_OK) goto fail;
@@ -221,12 +231,17 @@ int8_t BMI088_Init(BMI088_t *bmi088, const BMI088_Cali_t *cali,
       !BMI_WriteSingle(BMI_ACCL, BMI088_REG_ACCL_SOFTRESET, 0xB6) ||
       !BMI_WriteSingle(BMI_GYRO, BMI088_REG_GYRO_SOFTRESET, 0xB6) ||
       BSP_TIME_Delay(30) != BSP_OK) goto fail;
+  g_bmi088_debug.stage = 3;
   uint8_t id;
   // The first accelerometer read switches it into SPI mode (dummy byte included).
   if (!BMI_ReadSingle(BMI_ACCL, BMI088_REG_ACCL_CHIP_ID, &id) ||
       !BMI_ReadSingle(BMI_ACCL, BMI088_REG_ACCL_CHIP_ID, &id)) goto fail;
+  g_bmi088_debug.accel_chip_id = id;
+  g_bmi088_debug.stage = 4;
   if (id != BMI088_CHIP_ID_ACCL) { result = DEVICE_ERR_NO_DEV; goto fail; }
   if (!BMI_ReadSingle(BMI_GYRO, BMI088_REG_GYRO_CHIP_ID, &id)) goto fail;
+  g_bmi088_debug.gyro_chip_id = id;
+  g_bmi088_debug.stage = 5;
   if (id != BMI088_CHIP_ID_GYRO) { result = DEVICE_ERR_NO_DEV; goto fail; }
 
   // Select active power mode before enabling the accelerometer.
@@ -252,6 +267,8 @@ int8_t BMI088_Init(BMI088_t *bmi088, const BMI088_Cali_t *cali,
   inited = true;
   if (BSP_GPIO_EnableIRQ(hardware.accl_int) != BSP_OK ||
       BSP_GPIO_EnableIRQ(hardware.gyro_int) != BSP_OK) goto fail;
+  g_bmi088_debug.stage = 6;
+  g_bmi088_debug.last_result = DEVICE_OK;
   return DEVICE_OK;
 
 fail:
@@ -274,6 +291,7 @@ fail:
     BMI088_GYRO_NSS_SET();
   }
   thread_alert = NULL;
+  g_bmi088_debug.last_result = result;
   return result;
 }
 
