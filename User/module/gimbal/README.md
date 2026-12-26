@@ -3,7 +3,7 @@
 直接使用具体类，项目负责电机装配、任务和输入仲裁：
 
 - YawPitchGimbal：两轴，目标 yaw_rad/pitch_rad，提供 kNormal。
-- YawPitchPitchGimbal：三轴，提供 kFolded/kLowFire/kHighFire；三轴 Normal 已移除。
+- YawPitchPitchGimbal：三轴，提供 kFolded/kHighFire；三轴 Normal 已移除。
 
 每轴限位由 `AxisLimits` 配置。若某轴没有机械限位（例如滑环 yaw），将
 `cyclic=true`；该轴的 min/max 会被忽略，输出目标按
@@ -23,7 +23,6 @@
   pitch1、pitch2 均以 transition_joint_speed_rad_s 各自直接回零，不再约束头部水平；
   最终保持三轴零位，仍然使能。
   对应 FoldYaw → FoldPitch → Folded，统一使用 position_tolerance_rad。
-- LowFire：pitch1 过渡到 low_fire_pitch1_rad，到位后固定保持，开放 yaw/pitch2 目标。
 - HighFire：pitch1 过渡到 high_fire_pitch1_rad，其余流程相同。
 
 每次使能或改变模式都重新从实测角执行。工作模式执行 Leveling → Moving → Settling →
@@ -37,7 +36,7 @@ Moving 中 pitch1、pitch2 以相同的 transition_joint_speed_rad_s 各自移�
 pitch2_control_ready() 仅在 Working 为 true。默认过渡期间忽略 pitch2 输入；启用
 SetPitch2TransitionControl 时，pitch2 在过渡期间追踪外部目标，目标变化受 transition_joint_speed_rad_s
 限速。进入 Working 后，yaw 与 pitch2 在每个控制周期同时接收目标，不等待另一轴到位。
-手动控制的摇杆积分也应在 ready=false 时暂停。高低位切换与中途
+手动控制的摇杆积分也应在 ready=false 时暂停。高位切换与中途
 反向收折都重新调平。Folded 时忽略全部运动输入。Target.pitch1_rad 字段保留用于
 完整关节目标结构及限位检查，实际 pitch1 输出始终由所选姿态决定。
 
@@ -63,14 +62,13 @@ config.gains = {{{20.0f, 1.0f}, {16.0f, 0.8f}, {12.0f, 0.6f}}};
 // 示例行程，必须按实际机械结构标定。高位需要 pitch2 >= 1.05 rad。
 config.limits = {{{-3.14159265f, 3.14159265f},
                   {-0.02f, 1.5707963f}, {-0.8f, 1.5707963f}}};
-config.low_fire_pitch1_rad = 0.35f;
 config.high_fire_pitch1_rad = 1.05f;
 config.transition_joint_speed_rad_s = 0.3f;
 config.position_tolerance_rad = 0.05f;
 config.settle_time_s = 0.1f;
 // 实际代码检查所有返回值。
 gimbal.Register(config);
-gimbal.SetMode(Gimbal::Mode::kLowFire);
+gimbal.SetMode(Gimbal::Mode::kHighFire);
 // 在 Ready 下每周期等待 PollFeedback(allow_probe) 成功，有授权后调用一次：
 gimbal.Enable();
 // 周期调用；展开完成后再从当前 command().position_rad[2] 接入 pitch2 目标。

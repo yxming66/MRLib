@@ -11,7 +11,6 @@ class YawPitchPitchGimbal final {
   // 本云台特有的配置；三轴通用配置继承自 AxisConfig<3>。
   struct Config : AxisConfig<3> {
     // 姿态与过渡参数由板级 robot_config 传入，库模块不提供机器人专属默认值。
-    float low_fire_pitch1_rad;          // 低位模式下 pitch1 目标角，单位 rad。
     float high_fire_pitch1_rad;         // 高位模式下 pitch1 目标角，单位 rad。
     float transition_joint_speed_rad_s; // 姿态切换时各关节目标的统一最大变化速度，单位 rad/s。
     float position_tolerance_rad;       // 关节到位/头部水平判断的角度容差，单位 rad。
@@ -20,8 +19,8 @@ class YawPitchPitchGimbal final {
   // 三轴反馈，轴顺序为 yaw、pitch1、pitch2。
   using Feedback = AxisFeedback<3>;
   using Command = AxisCommand<3>;
-  // 低位射击和高位射击模式使用不同的 pitch1 姿态角。
-  enum class Mode : uint8_t { kFolded, kLowFire, kHighFire };
+  // 三轴云台仅提供折叠与高位射击姿态。
+  enum class Mode : uint8_t { kFolded, kHighFire };
   // 状态机当前执行的过渡或工作阶段。
   enum class Stage : uint8_t {
     kInactive,
@@ -83,7 +82,7 @@ class YawPitchPitchGimbal final {
   int8_t last_relax_error() const { return joints_.last_relax_error(); }
 
  private:
-  // 处理低位/高位射击姿态之间的过渡。
+  // 处理高位射击姿态过渡。
   Status UpdateTransition(float dt_s);
   // 处理回到折叠零位的过渡。
   Status UpdateFold(float dt_s);

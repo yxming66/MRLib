@@ -69,7 +69,7 @@ flowchart TD
 | 谁允许执行 | 遥控在线、已解锁、模式匹配、全局停机 | app 定义全局和局部条件，机构再检查自身能否执行 |
 | 目标在哪个坐标系 | 关节角、相对底盘的航向、世界系头部姿态 | 命令类型标注，机构或纯计算函数完成转换 |
 | 用什么测量闭环 | 电机编码器、头部 IMU，二者也可分别用于内外环 | 机构根据控制策略读取所需的反馈，app 提供快照 |
-| 机构处于什么姿态 | 三轴折叠、低位、高位，以及过渡中的调平与移动 | app 请求姿态，三轴云台拥有阶段和切换条件 |
+| 机构处于什么姿态 | 三轴折叠、高位，以及过渡中的调平与移动 | app 请求姿态，三轴云台拥有阶段和切换条件 |
 
 例如，手动世界系控制中，DR16 给出期望角速度，头部 IMU 提供姿态反馈，编码器提供关节状态。三者并存。把 IMU 填进 `CommandSource`，调试时就分不清是遥控器在动，还是外部目标在动。类似的正交拆分已经用于[姿态估计](../User/module/attitude/attitude.hpp)，其中 `InputSource` 选择 BMI088 或 HI12 的不同输入，`Algorithm` 选择 Madgwick 或 QuaternionEKF。
 
@@ -121,7 +121,7 @@ flowchart TD
 | --- | --- | --- |
 | [底盘](../User/module/chassis/chassis.hpp) | `UpdateFeedback → SetCommand → Step → CommitOutput` | 轮系模型、轮速规划、停车锁位和轮侧故障策略 |
 | [两轴云台](../User/module/gimbal/yaw_pitch_gimbal.hpp) | `SetMode → SetTarget → Update` | yaw、pitch 的目标与机械限位，无需声明三轴的折叠阶段 |
-| [三轴云台](../User/module/gimbal/yaw_pitch_pitch_gimbal.cpp) | `SetMode → SetTarget → Update`，另有速度、加速度接口 | 低位、高位、折叠、调平、过渡和稳定判断 |
+| [三轴云台](../User/module/gimbal/yaw_pitch_pitch_gimbal.cpp) | `SetMode → SetTarget → Update`，另有速度、加速度接口 | 高位、折叠、调平、过渡和稳定判断 |
 | [发射](../User/module/shoot/shoot.hpp) | `UpdateFeedback → Update` | 热量、摩擦轮就绪、拨弹与卡弹状态。保留确实需要的电机能力查询 |
 | [上台阶机构](../User/module/stair_assist/stair_assist.hpp) | `UpdateFeedback → SetCommand → PrepareOutput → CommitOutput` | 连杆角度、支撑伸长量、履带速度，量纲各自明确 |
 
@@ -129,7 +129,7 @@ flowchart TD
 
 ### 以三轴云台划分内部职责
 
-- **app** 读取 DR16、NUC 和姿态快照，提出世界系或关节系目标，并请求低位、高位、折叠。现有步兵把世界角积分和修正写在 `Assembly::Step`。若两种云台都需要相同的世界姿态外环，可以提取一个可直接调用、显式持有积分状态的控制器。
+- **app** 读取 DR16、NUC 和姿态快照，提出世界系或关节系目标，并请求高位、折叠。现有步兵把世界角积分和修正写在 `Assembly::Step`。若两种云台都需要相同的世界姿态外环，可以提取一个可直接调用、显式持有积分状态的控制器。
 - **`YawPitchPitchGimbal`** 决定哪个阶段能接收 pitch2、何时调平、怎样到达目标。当前机构定义头部俯仰为 `pitch1 - pitch2`。头部 IMU 只能观测合成姿态，不能单凭一个 pitch 推出两个关节角。由姿态模式确定 pitch1，在此约束下控制头部角度，仍需逐轴反馈检查限位和到位条件。
 - **[AxisGroup](../User/module/gimbal/detail/axis_group.hpp)** 保留多轴共用的注册、采样、轴状态、关节限幅和命令提交。把调平、折叠和遥控来源留给各自的拥有者。两种云台确实共享这些操作，保留这一层能减少重复。
 - **[IMotor](../User/device/motor/core/motor_interface.hpp) 及具体协议** 对外提供机构输出端的 rad、rad/s、N·m。电机反向和外部减速比只换算一次。MIT 的输入是位置、速度、刚度、阻尼和前馈力矩。三轴命令快照中的加速度要经轨迹或动力学计算才会影响输出，不能仅凭快照中有数值判断电机使用了加速度。

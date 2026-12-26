@@ -58,7 +58,6 @@ YawPitchPitchGimbal::Config ThreeConfig(FakeActuator& yaw, FakeActuator& p1,
   config.gains = {{{20.0f, 1.0f}, {16.0f, 0.8f}, {12.0f, 0.6f}}};
   config.limits[1] = {0.0f, 1.5707963f};
   config.limits[2] = {-0.8f, 1.5707963f};
-  config.low_fire_pitch1_rad = 0.4f;
   config.high_fire_pitch1_rad = 1.1f;
   config.transition_joint_speed_rad_s = 0.3f;
   config.position_tolerance_rad = 0.05f;
@@ -122,37 +121,11 @@ void TestThreeAxisModes() {
   };
   finish(YawPitchPitchGimbal::Stage::kFolded);
   assert(Near(p1.target, 0) && Near(p2.target, 0) && Near(yaw.target, 0));
-  // Folded mode ignores all input motion targets, but keeps the motors enabled.
   assert(gimbal.SetTarget({0.3f, 0.7f, -0.2f}) == Status::kOk);
   tick();
   assert(Near(yaw.target, 0) && Near(p1.target, 0) && Near(p2.target, 0));
-  assert(gimbal.SetMode(YawPitchPitchGimbal::Mode::kLowFire) == Status::kOk);
-  assert(!gimbal.pitch2_control_ready());
-  for (int i = 0; i < 1000 && !gimbal.pitch2_control_ready(); ++i) {
-    // Even a constantly changing pitch2 target must not bypass leveling.
-    assert(gimbal.SetTarget({0.3f, 0.7f, -0.2f}) == Status::kOk);
-    const float old = p1.target;
-    follow();
-    const float measured_p1 = p1.state.position_rad;
-    assert(gimbal.Update(0.01f) == Status::kOk);
-    assert(std::fabs(p1.target - old) <= config.transition_joint_speed_rad_s * 0.01f + 1e-5f);
-    if (!gimbal.pitch2_control_ready())
-      assert(std::fabs(p2.target - measured_p1) < 0.007f);
-  }
-  assert(gimbal.pitch2_control_ready());
-  assert(Near(p1.target, config.low_fire_pitch1_rad));
-  assert(Near(p2.target, config.low_fire_pitch1_rad)); // No old target replay.
-  assert(gimbal.SetTarget({0.3f, 0.7f, 0.1f}) == Status::kOk);
-  tick();
-  assert(Near(p2.target, 0.1f) && Near(p1.target, config.low_fire_pitch1_rad));
-  // High fire starts by leveling at the old posture before moving pitch1.
-  follow();
   assert(gimbal.SetMode(YawPitchPitchGimbal::Mode::kHighFire) == Status::kOk);
   assert(!gimbal.pitch2_control_ready());
-  tick();
-  assert(gimbal.stage() == YawPitchPitchGimbal::Stage::kLeveling);
-  assert(Near(p1.target, config.low_fire_pitch1_rad));
-  assert(p2.target > 0.1f && p2.target < config.low_fire_pitch1_rad);
   finish(YawPitchPitchGimbal::Stage::kWorking);
   assert(Near(p1.target, config.high_fire_pitch1_rad));
   assert(Near(p2.target, config.high_fire_pitch1_rad));
@@ -165,9 +138,6 @@ void TestThreeAxisModes() {
   assert(Near(yaw.target_velocity, 1.25f));
   assert(Near(p1.target_velocity, 0.0f));
   assert(Near(p2.target_velocity, -0.75f));
-  // Mode changes mid-motion restart from feedback, not old trajectory state.
-  assert(gimbal.SetMode(YawPitchPitchGimbal::Mode::kLowFire) == Status::kOk);
-  for (int i = 0; i < 30; ++i) tick();
   assert(gimbal.SetMode(YawPitchPitchGimbal::Mode::kFolded) == Status::kOk);
   finish(YawPitchPitchGimbal::Stage::kFolded);
   assert(Near(p1.target, 0) && Near(p2.target, 0) && Near(yaw.target, 0));
@@ -290,8 +260,8 @@ void TestTransitionRequiresFeedbackAndSettling() {
   YawPitchPitchGimbal settling;
   assert(settling.Register(ThreeConfig(y, a, b)) == Status::kOk);
   assert(settling.Enable() == Status::kOk);
-  assert(settling.SetMode(YawPitchPitchGimbal::Mode::kLowFire) == Status::kOk);
-  for (int i = 0; i < 200 && settling.stage() != YawPitchPitchGimbal::Stage::kSettling; ++i) {
+  assert(settling.SetMode(YawPitchPitchGimbal::Mode::kHighFire) == Status::kOk);
+  for (int i = 0; i < 600 && settling.stage() != YawPitchPitchGimbal::Stage::kSettling; ++i) {
     a.state.position_rad = a.target; b.state.position_rad = b.target;
     assert(settling.Update(0.01f) == Status::kOk);
   }
@@ -404,7 +374,7 @@ void TestDegradedFeedback() {
   assert(g.stage() == YawPitchPitchGimbal::Stage::kInactive);
   yaw.state.online = p2.state.online = true;
   p2.state.position_rad = 0.3f;
-  assert(g.SetMode(YawPitchPitchGimbal::Mode::kLowFire) == Status::kOk);
+  assert(g.SetMode(YawPitchPitchGimbal::Mode::kHighFire) == Status::kOk);
   assert(g.Update(0.01f) == Status::kOk && g.Update(0.01f) == Status::kOk);
   assert(g.feedback().health.valid_mask == 5 && g.feedback().health.submitted_mask == 5);
   assert(g.feedback().health.fault_mask == 2 && Near(p2.target, 0.3f));
