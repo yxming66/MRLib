@@ -256,7 +256,8 @@ void TestSingleShot() {
   FakeMotor a, b, t;
   Shoot shoot;
   auto config = MakeConfig();
-  config.shot_frequency_hz = 100.0f;
+  config.shot_frequency_hz = 1.0f;
+  config.heat.enabled = false;
   config.trigger_teeth_per_revolution = 10;
   a.SetOnline(100); b.SetOnline(100); t.SetOnline(100);
   assert(shoot.Register(config, MakeDevices(a, b, t)) == Status::kOk);
@@ -265,18 +266,58 @@ void TestSingleShot() {
   assert(shoot.Update(0.002f, 102, {Mode::kSingle, true, false}) == Status::kOk);
   Feed(shoot, a, b, t, 104);
   assert(shoot.Update(0.002f, 104, {Mode::kSingle, true, true}) == Status::kOk);
-  assert(shoot.debug().shots_remaining == 1);
-  Feed(shoot, a, b, t, 114);
-  assert(shoot.Update(0.010f, 114, {Mode::kSingle, true, true}) == Status::kOk);
   assert(shoot.debug().shots_remaining == 0);
   assert(shoot.debug().running_state == RunningState::kReady);
   const float one_shot_target = 6.28318530718f / 10.0f;
   assert(std::fabs(shoot.debug().trigger_target_position_rad - one_shot_target) < 1.0e-5f);
-  Feed(shoot, a, b, t, 124);
-  assert(shoot.Update(0.010f, 124, {Mode::kSingle, true, true}) == Status::kOk);
-  assert(std::fabs(shoot.debug().trigger_target_position_rad - one_shot_target) < 1.0e-5f);
+  for (uint32_t now = 106; now < 200; now += 2) {
+    Feed(shoot, a, b, t, now);
+    assert(shoot.Update(0.002f, now, {Mode::kSingle, true, true}) == Status::kOk);
+    assert(std::fabs(shoot.debug().trigger_target_position_rad - one_shot_target) < 1.0e-5f);
+  }
+  t.state.position_rad = one_shot_target;
+  Feed(shoot, a, b, t, 200);
+  assert(shoot.Update(0.002f, 200, {Mode::kSingle, true, false}) == Status::kOk);
+  Feed(shoot, a, b, t, 202);
+  assert(shoot.Update(0.002f, 202, {Mode::kSingle, true, true}) == Status::kOk);
+  assert(std::fabs(shoot.debug().trigger_target_position_rad - 2 * one_shot_target) < 1.0e-5f);
 }
-
+void TestBurstRisingEdgeWithoutHeatRateLimit() {
+  FakeMotor a, b, t;
+  Shoot shoot;
+  auto config = MakeConfig();
+  config.heat.enabled = false;
+  config.shot_frequency_hz = 1.0f;
+  config.burst_shots = 3;
+  config.trigger_teeth_per_revolution = 8;
+  uint32_t now = 100;
+  a.SetOnline(now); b.SetOnline(now); t.SetOnline(now);
+  assert(shoot.Register(config, MakeDevices(a, b, t)) == Status::kOk);
+  assert(shoot.Enable(now) == Status::kOk);
+  auto tick = [&](bool fire) {
+    ++now;
+    t.state.position_rad = shoot.debug().trigger_target_position_rad;
+    Feed(shoot, a, b, t, now);
+    assert(shoot.Update(0.001f, now, {Mode::kBurst, true, fire}) == Status::kOk);
+  };
+  tick(false);
+  tick(true);  // Rising edge starts burst immediately despite configured 1 Hz cadence.
+  const float step = 6.28318530718f / 8.0f;
+  assert(shoot.debug().shots_remaining == 2);
+  assert(std::fabs(shoot.debug().trigger_target_position_rad - step) < 1.0e-5f);
+  tick(true);
+  tick(true);
+  assert(shoot.debug().shots_remaining == 0);
+  assert(shoot.debug().running_state == RunningState::kReady);
+  const float completed = shoot.debug().trigger_target_position_rad;
+  for (int i = 0; i < 20; ++i) tick(true);
+  assert(shoot.debug().trigger_target_position_rad == completed);
+  assert(shoot.debug().shots_remaining == 0);
+  tick(false);
+  tick(true);  // A new rising edge starts the next burst immediately.
+  assert(shoot.debug().shots_remaining == 2);
+  assert(std::fabs(shoot.debug().trigger_target_position_rad - completed - step) < 1.0e-5f);
+}
 void TestJamRecovery() {
   FakeMotor a, b, t;
   Shoot shoot;
@@ -392,6 +433,7 @@ int main() {
   TestFeedbackIsolationAndRearm();
   TestPartialFeedbackKeepsTriggerHoldTarget();
   TestSingleShot();
+  TestBurstRisingEdgeWithoutHeatRateLimit();
   TestJamRecovery();
   TestBrakeAndRearm(true);
   TestBrakeAndRearm(false);

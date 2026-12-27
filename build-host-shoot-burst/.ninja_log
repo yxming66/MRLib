@@ -1,0 +1,11 @@
+# ninja log v7
+23	472	8200897125181363	CMakeFiles/mr_device_motor.dir/User/device/motor/protocol/rm_protocol.cpp.obj	17f14f3d3dc1ada5
+34	580	8200897125287565	CMakeFiles/mr_device_motor.dir/User/device/motor/protocol/lz_protocol.cpp.obj	4de074160cc1b25d
+29	836	8200897125242855	CMakeFiles/mr_device_motor.dir/User/device/motor/protocol/dm_protocol.cpp.obj	68ad2dc147355c3e
+24	184	8200897419472093	libmr_device_motor.a	e9b5b4378110a964
+35	571	8200897419586726	CMakeFiles/mr_shoot_module_host_tests.dir/tests/module/shoot_module_host_tests.cpp.obj	c8e37c386c6a30e6
+572	773	8200897424957697	mr_shoot_module_host_tests.exe	82803e672286ba90
+24	531	8200897822310012	CMakeFiles/mr_shoot_module_host_tests.dir/tests/module/shoot_module_host_tests.cpp.obj	c8e37c386c6a30e6
+531	735	8200897827382058	mr_shoot_module_host_tests.exe	82803e672286ba90
+24	510	8200898145737831	CMakeFiles/mr_shoot_module_host_tests.dir/tests/module/shoot_module_host_tests.cpp.obj	c8e37c386c6a30e6
+510	774	8200898150586767	mr_shoot_module_host_tests.exe	82803e672286ba90

@@ -642,8 +642,14 @@ class Shoot final {
     const float period = debug_.actual_frequency_hz > 0
         ? 1.0f / debug_.actual_frequency_hz : INFINITY;
     const float error = debug_.trigger_target_position_rad - TriggerDiskPosition();
-    if (debug_.actual_frequency_hz > 0 && now_s_ - last_shot_s_ >= period && command.fire &&
-        fabsf(error) <= 1.0f && debug_.shots_remaining > 0) {
+    // Single/Burst are edge-triggered commands. Without heat control, do not
+    // impose the continuous-fire cadence on their indexed feed steps; retain
+    // the motor-position error guard and at most one step per control update.
+    const bool rate_allowed = HeatActive() || command.mode == Mode::kContinuous
+        ? debug_.actual_frequency_hz > 0 && now_s_ - last_shot_s_ >= period
+        : true;
+    if (rate_allowed && command.fire && fabsf(error) <= 1.0f &&
+        debug_.shots_remaining > 0) {
       debug_.trigger_target_position_rad += 6.28318530718f /
           static_cast<float>(config_.trigger_teeth_per_revolution);
       last_shot_s_ = now_s_;
