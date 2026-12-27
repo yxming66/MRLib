@@ -1,0 +1,8 @@
+{
+	"InstallScripts" : 
+	[
+		"D:/STM32Projects_HAL/general_infantry/libraries/MRLib/build-host-shoot-burst/cmake_install.cmake",
+		"D:/STM32Projects_HAL/general_infantry/libraries/MRLib/build-host-shoot-burst/examples/project_template/tests/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

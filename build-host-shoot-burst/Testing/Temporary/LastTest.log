@@ -1,0 +1,19 @@
+Start testing: Dec 27 23:50 中国标准时间
+----------------------------------------------------------
+16/47 Testing: mr_shoot_module_host_tests
+16/47 Test: mr_shoot_module_host_tests
+Command: "D:/STM32Projects_HAL/general_infantry/libraries/MRLib/build-host-shoot-burst/mr_shoot_module_host_tests.exe"
+Directory: D:/STM32Projects_HAL/general_infantry/libraries/MRLib/build-host-shoot-burst
+"mr_shoot_module_host_tests" start time: Dec 27 23:50 中国标准时间
+Output:
+----------------------------------------------------------
+Shoot module host tests passed
+<end of output>
+Test time =   0.07 sec
+----------------------------------------------------------
+Test Passed.
+"mr_shoot_module_host_tests" end time: Dec 27 23:50 中国标准时间
+"mr_shoot_module_host_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 27 23:50 中国标准时间

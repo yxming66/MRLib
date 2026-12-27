@@ -1,0 +1,2 @@
+mr_shoot_module_host_tests 1 0.071949
+---

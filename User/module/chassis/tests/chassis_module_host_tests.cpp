@@ -167,6 +167,50 @@ void TestInvalidPidRejectedBeforeDeviceRegistration() {
          "valid configuration must be accepted after an invalid PID attempt");
 }
 
+void TestStrictOmniStartupAndRecovery() {
+  FakeMotor wheels[4];
+  Chassis chassis;
+  auto config = MakeConfig(ChassisModel::kOmni);
+  config.feedback_clock_ms = [] { return 103U; };
+  for (auto& wheel : wheels) {
+    wheel.feedback_ok = false;
+    wheel.state.last_feedback_tick = 102U;
+  }
+  Expect(chassis.Register(config, {&wheels[0], &wheels[1], &wheels[2], &wheels[3]}) ==
+             ChassisStatus::kOk, "register strict omni chassis");
+  for (unsigned count : {0U, 2U, 4U}) {
+    for (unsigned i = 0; i < count; ++i) wheels[i].feedback_ok = true;
+    Expect(chassis.UpdateFeedback(100U) == (count == 4 ? ChassisStatus::kOk :
+                                                       ChassisStatus::kInvalidFeedback),
+           "new frames during preemption should be usable on arrival");
+    Expect(chassis.state() == ChassisState::kRegistered &&
+               chassis.feedback().health.valid_mask == (1U << count) - 1U,
+           "partial first frames must not lock out later polls");
+  }
+  const auto run = [&] {
+    Expect(chassis.Enable() == ChassisStatus::kOk &&
+               chassis.SetCommand({1.0f, 0, 0}) == ChassisStatus::kOk &&
+               chassis.Step(0.002f) == ChassisStatus::kOk &&
+               chassis.CommitOutput() == ChassisStatus::kOk &&
+               chassis.feedback().health.submitted_mask == 15U,
+           "all four wheels should accept output together");
+  };
+  run();
+  wheels[2].state.last_feedback_tick = 82U;
+  Expect(chassis.UpdateFeedback(100U) == ChassisStatus::kInvalidFeedback &&
+             chassis.state() == ChassisState::kFault &&
+             chassis.feedback().health.valid_mask == 11U,
+         "one expired sample should stop a running chassis");
+  for (const auto& wheel : wheels)
+    Expect(!wheel.enabled && wheel.torque_command_nm == 0.0f, "stop the entire group");
+  Expect(chassis.Relax() == ChassisStatus::kOk &&
+             chassis.UpdateFeedback(101U) == ChassisStatus::kInvalidFeedback &&
+             chassis.state() == ChassisState::kRegistered, "wait for the missing wheel");
+  wheels[2].state.last_feedback_tick = 103U;
+  Expect(chassis.UpdateFeedback(103U) == ChassisStatus::kOk, "poll recovers without reboot");
+  run();
+}
+
 void TestFeedbackTimestampFreshness() {
   std::array<FakeMotor, Chassis::kWheelCount> storage{};
   std::array<IMotor*, Chassis::kWheelCount> devices{};
@@ -392,6 +436,7 @@ int main() {
   TestModelSelectionAndValidation();
   TestEnableFailureRelaxesRegisteredDevices();
   TestInvalidPidRejectedBeforeDeviceRegistration();
+  TestStrictOmniStartupAndRecovery();
   TestFeedbackTimestampFreshness();
   TestFeedbackTimestampWraparound();
   TestContinueWhenOneChassisWheelFeedbackIsLost();

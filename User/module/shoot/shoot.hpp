@@ -83,6 +83,8 @@ struct Config {
   uint32_t feedback_timeout_ms = 100;
   // 为 true 时单个离线或发送失败的电机单独失能，其余电机继续按当前命令运行。
   bool continue_on_motor_failure = false;
+  bool require_friction_speed = false;  // 所有摩擦轮均正向达速才允许下一步。
+  uint32_t (*feedback_clock_ms)() = nullptr;  // 可选：读取电机样本后再取时。
 };
 
 struct MotorFeedback {
@@ -341,6 +343,9 @@ class Shoot final {
       return DeviceFailure();
     return Status::kOk;
   }
+
+  bool enabled() const { return lifecycle_ == Lifecycle::kEnabled; }
+  bool faulted() const { return lifecycle_ == Lifecycle::kFault; }
   const Feedback& feedback() const { return feedback_; }
   const Debug& debug() const { return debug_; }
   const HeatData& heat_data() const { return heat_; }
@@ -422,6 +427,7 @@ class Shoot final {
       if (state.online) health.online_mask |= bit;
       const float current = device->CurrentA();
       const float rpm = device->VelocityRpm();
+      if (config_.feedback_clock_ms) now_ms = config_.feedback_clock_ms();
       if (result != DEVICE_OK || !state.online || !state.feedback_valid || !state.position_valid ||
           state.protocol_fault || state.temperature_limit_latched ||
           !SampleFresh(now_ms, state.last_feedback_tick) ||
@@ -644,8 +650,14 @@ class Shoot final {
     const float period = debug_.actual_frequency_hz > 0
         ? 1.0f / debug_.actual_frequency_hz : INFINITY;
     const float error = debug_.trigger_target_position_rad - TriggerDiskPosition();
-    if (debug_.actual_frequency_hz > 0 && now_s_ - last_shot_s_ >= period && command.fire &&
-        fabsf(error) <= 1.0f && debug_.shots_remaining > 0) {
+    // Single/Burst are edge-triggered commands. Without heat control, do not
+    // impose the continuous-fire cadence on their indexed feed steps; retain
+    // the motor-position error guard and at most one step per control update.
+    const bool rate_allowed = HeatActive() || command.mode == Mode::kContinuous
+        ? debug_.actual_frequency_hz > 0 && now_s_ - last_shot_s_ >= period
+        : true;
+    if (rate_allowed && command.fire && fabsf(error) <= 1.0f &&
+        debug_.shots_remaining > 0) {
       debug_.trigger_target_position_rad += 6.28318530718f /
           static_cast<float>(config_.trigger_teeth_per_revolution);
       last_shot_s_ = now_s_;

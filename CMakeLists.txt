@@ -45,6 +45,7 @@ if(MRLIB_BUILD_HOST_TESTS)
     add_test(NAME mr_fdcan_host_tests COMMAND mr_fdcan_host_tests)
     add_test(NAME mr_fdcan_rollback_host_tests COMMAND mr_fdcan_host_tests locked)
     add_test(NAME mr_fdcan_board_host_tests COMMAND mr_fdcan_host_tests board)
+    add_test(NAME mr_fdcan_bad_filter_host_tests COMMAND mr_fdcan_host_tests bad_filter)
     add_test(NAME mr_fdcan_fd_host_tests COMMAND mr_fdcan_host_tests fd)
 
     add_executable(mr_h7_time_source_host_tests tests/bsp/h7_time_source_host_tests.c
