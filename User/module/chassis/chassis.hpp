@@ -53,6 +53,8 @@ struct ChassisConfig {
   // Continue when one wheel cannot register, enable, report feedback, or accept
   // output. That wheel is commanded to zero where possible; healthy wheels keep running.
   bool continue_on_wheel_feedback_loss = false;
+  // 可选：在读取反馈后取时，避免任务抢占使新帧时间晚于采样前的 now_ms。
+  uint32_t (*feedback_clock_ms)() = nullptr;
 };
 
 struct ChassisFeedback {
@@ -208,6 +210,7 @@ class Chassis final {
       feedback.online = result == 0 && state.online && state.feedback_valid &&
                         state.position_valid && !state.protocol_fault &&
                         !state.temperature_limit_latched;
+      if (enforce_age && config_.feedback_clock_ms) now_ms = config_.feedback_clock_ms();
       if (!feedback.online ||
           (enforce_age && now_ms - feedback.timestamp_ms > config_.feedback_timeout_ms) ||
           !mr::component::math::is_finite_scalar(feedback.linear_velocity_mps) ||
@@ -233,7 +236,9 @@ class Chassis final {
       wheel_speeds[index] = feedback.linear_velocity_mps;
     }
     if (!config_.continue_on_wheel_feedback_loss && health.valid_mask != kAll) {
-      EnterFault();
+      // 未使能时首帧可能还没到齐。保留诊断并继续等帧，禁止复用上次采样。
+      feedback_updated_ = false;
+      if (state_ == ChassisState::kEnabled) EnterFault();
       return ChassisStatus::kInvalidFeedback;
     }
     if (!kinematics_.ForwardKinematics(wheel_speeds,

@@ -257,6 +257,18 @@ static void BSP_FDCAN_SetTxFifoEmptyNotification(BSP_FDCAN_t fdcan, bool enable)
   }
 }
 
+// 调用者在同一临界区内查看 FIFO 空位、写入报文并提交 TXBAR。
+// 云台与发射可能由不同优先级的任务发送，不能同时使用同一个硬件槽位。
+static bool BSP_FDCAN_TrySendLocked(BSP_FDCAN_t fdcan, FDCAN_HandleTypeDef *handle,
+                                    BSP_FDCAN_TxMessage_t *msg) {
+  if (HAL_FDCAN_GetTxFifoFreeLevel(handle) == 0u) return false;
+  if (HAL_FDCAN_AddMessageToTxFifoQ(handle, &msg->header, msg->data) == HAL_OK)
+    return true;
+  ++g_bsp_fdcan_rx_debug.tx_add_fail_count[fdcan];
+  fdcan_recover_pending[fdcan] = true;
+  return false;
+}
+
 static void BSP_FDCAN_TxQueueDrain(BSP_FDCAN_t fdcan) {
   if ((unsigned)fdcan >= endpoint_count) return;
   uint32_t primask = __get_PRIMASK();
@@ -279,19 +291,19 @@ static void BSP_FDCAN_TxQueueDrain(BSP_FDCAN_t fdcan) {
   }
 
   BSP_FDCAN_TxMessage_t msg;
-  while (!BSP_FDCAN_TxQueueIsEmpty(fdcan) &&
-         HAL_FDCAN_GetTxFifoFreeLevel(hfdcan) > 0u) {
-    if (!BSP_FDCAN_TxQueuePeek(fdcan, &msg)) break;
-    if (HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &msg.header, msg.data) != HAL_OK) {
-      ++g_bsp_fdcan_rx_debug.tx_add_fail_count[fdcan];
-      fdcan_recover_pending[fdcan] = true;
+  for (;;) {
+    // 每次只保护一帧；队列未排空时，新帧必须排在旧帧之后。
+    __disable_irq();
+    if (!BSP_FDCAN_TxQueuePeek(fdcan, &msg) ||
+        !BSP_FDCAN_TrySendLocked(fdcan, hfdcan, &msg)) {
+      BSP_FDCAN_SetTxFifoEmptyNotification(fdcan, !BSP_FDCAN_TxQueueIsEmpty(fdcan));
+      fdcan_tx_drain_active[fdcan] = false;
+      if (!primask) __enable_irq();
       break;
     }
     (void)BSP_FDCAN_TxQueuePop(fdcan, &msg);
+    if (!primask) __enable_irq();
   }
-
-  BSP_FDCAN_SetTxFifoEmptyNotification(fdcan, !BSP_FDCAN_TxQueueIsEmpty(fdcan));
-  fdcan_tx_drain_active[fdcan] = false;
 }
 
 static uint32_t BSP_FDCAN_TxBufferMask(FDCAN_HandleTypeDef *hfdcan) {
@@ -725,17 +737,16 @@ int8_t BSP_FDCAN_Transmit(BSP_FDCAN_t fdcan, BSP_FDCAN_Format_t format, uint32_t
   memset(tx_msg.data, 0, dlc);
   if (data != NULL && dlc > 0) {memcpy(tx_msg.data, data, dlc);}
 
-  if (HAL_FDCAN_GetTxFifoFreeLevel(hfdcan) > 0) {
-    if (HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &tx_msg.header, tx_msg.data) ==
-        HAL_OK) {
-      ++g_bsp_fdcan_rx_debug.tx_direct_count[fdcan];
-      return BSP_OK;
-    }
-    ++g_bsp_fdcan_rx_debug.tx_add_fail_count[fdcan];
-    fdcan_recover_pending[fdcan] = true;
+  const uint32_t token = __get_PRIMASK();
+  __disable_irq();
+  if (BSP_FDCAN_TxQueueIsEmpty(fdcan) && BSP_FDCAN_TrySendLocked(fdcan, hfdcan, &tx_msg)) {
+    ++g_bsp_fdcan_rx_debug.tx_direct_count[fdcan];
+    if (!token) __enable_irq();
+    return BSP_OK;
   }
-  if (BSP_FDCAN_TxQueuePush(fdcan, &tx_msg)) {
-    BSP_FDCAN_SetTxFifoEmptyNotification(fdcan, true);
+  const bool queued = BSP_FDCAN_TxQueuePush(fdcan, &tx_msg);
+  if (!token) __enable_irq();
+  if (queued) {
     BSP_FDCAN_TxQueueDrain(fdcan);
     return BSP_OK;
   }

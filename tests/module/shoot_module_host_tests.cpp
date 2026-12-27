@@ -181,6 +181,24 @@ void TestStaleFeedbackAndDeviceFailure() {
   assert(a.clear_count > 0 && t.clear_count > 0);
 }
 
+void TestFeedbackDuringPreemption() {
+  FakeMotor a, b, t;
+  Shoot shoot;
+  auto config = MakeConfig();
+  config.feedback_clock_ms = [] { return 104U; };
+  a.SetOnline(100); b.SetOnline(102); t.SetOnline(104);
+  assert(shoot.Register(config, MakeDevices(a, b, t)) == Status::kOk);
+  assert(shoot.Enable(100) == Status::kOk && shoot.enabled());
+  assert(shoot.Update(0.001f, 104, {Mode::kContinuous, true, false}) == Status::kOk);
+  assert(shoot.feedback().health.submitted_mask == 7);
+  t.SetOnline(83);
+  assert(shoot.UpdateFeedback(100) == Status::kStaleFeedback);
+  assert(shoot.feedback().health.valid_mask == 3 && !shoot.feedback().health.submitted_mask);
+  assert(shoot.Disable() == Status::kOk && !shoot.enabled());
+  t.SetOnline(104);
+  assert(shoot.Enable(104) == Status::kOk);
+}
+
 void TestFeedbackIsolationAndRearm() {
   FakeMotor a, b, t;
   Shoot shoot;
@@ -191,7 +209,7 @@ void TestFeedbackIsolationAndRearm() {
   assert(a.enable_count == 0 && t.enable_count == 0);
   a.SetOnline(2);
   b.enable_result = DEVICE_ERR;
-  assert(shoot.Enable(2) == Status::kDeviceError);
+  assert(shoot.Enable(2) == Status::kDeviceError && shoot.faulted());
   assert(a.relax_count == 1 && !shoot.feedback().health.enabled_mask);
   assert(shoot.Disable() == Status::kOk);
   b.enable_result = DEVICE_OK;
@@ -370,6 +388,7 @@ int main() {
   TestInvalidMotorLimitsRejected();
   TestFeedStepAndHeatFallback();
   TestStaleFeedbackAndDeviceFailure();
+  TestFeedbackDuringPreemption();
   TestFeedbackIsolationAndRearm();
   TestPartialFeedbackKeepsTriggerHoldTarget();
   TestSingleShot();

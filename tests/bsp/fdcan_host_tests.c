@@ -86,6 +86,7 @@ HAL_StatusTypeDef HAL_FDCAN_AbortTxRequest(FDCAN_HandleTypeDef* h, uint32_t mask
 }
 uint32_t HAL_FDCAN_GetTxFifoFreeLevel(FDCAN_HandleTypeDef* h) { return free_tx[Index(h)]; }
 HAL_StatusTypeDef HAL_FDCAN_AddMessageToTxFifoQ(FDCAN_HandleTypeDef* h, const FDCAN_TxHeaderTypeDef* header, const uint8_t* data) {
+  assert(fdcan_primask); // 直发和队列排空均须保护硬件写入。
   if (fail_add) return HAL_ERROR;
   unsigned i = Index(h); assert(h->State == HAL_FDCAN_STATE_BUSY && free_tx[i]);
   ++tx_count[i]; --free_tx[i]; last_tx = *header;
@@ -106,7 +107,7 @@ HAL_StatusTypeDef HAL_FDCAN_ConfigFilter(FDCAN_HandleTypeDef* h, const FDCAN_Fil
   ++filters; return HAL_OK;
 }
 HAL_StatusTypeDef HAL_FDCAN_ConfigGlobalFilter(FDCAN_HandleTypeDef* h, uint32_t standard, uint32_t extended, uint32_t rs, uint32_t re) {
-  assert(Index(h) != 1 && standard == FDCAN_REJECT && extended == FDCAN_REJECT);
+  assert(Index(h) < 3 && standard == FDCAN_REJECT && extended == FDCAN_REJECT);
   assert(rs == FDCAN_REJECT_REMOTE && re == FDCAN_REJECT_REMOTE);
   ++globals; return HAL_OK;
 }
@@ -219,13 +220,20 @@ static void TestTransmit(void) {
   assert(BSP_FDCAN_Transmit((BSP_FDCAN_t)-1, BSP_FDCAN_FORMAT_STD_DATA, 0x100, data, 8) != BSP_OK);
   assert(BSP_FDCAN_Transmit(BSP_FDCAN_1, BSP_FDCAN_FORMAT_STD_DATA, 0x100, data, 8) == BSP_OK);
   assert(notifications[1] & FDCAN_IT_TX_FIFO_EMPTY);
+  // FIFO 刚空出一个位置时，另一个任务追加新帧，必须先发旧帧。
+  free_tx[1] = 1;
+  fdcan_primask = 1;
+  assert(BSP_FDCAN_Transmit(BSP_FDCAN_1, BSP_FDCAN_FORMAT_STD_DATA, 0x200, data, 8) == BSP_OK);
+  assert(fdcan_primask && tx_count[1] == 2 && last_tx.Identifier == 0x100);
+  fdcan_primask = 0;
   free_tx[1] = 1; HAL_FDCAN_TxFifoEmptyCallback(&hfdcan2);
-  assert(tx_count[1] == 2 && !(notifications[1] & FDCAN_IT_TX_FIFO_EMPTY));
+  assert(!fdcan_primask && tx_count[1] == 3 && last_tx.Identifier == 0x200);
+  assert(!(notifications[1] & FDCAN_IT_TX_FIFO_EMPTY));
   const unsigned first_starts = starts[0], second_starts = starts[1];
   fail_stop = &hfdcan2;
   assert(BSP_FDCAN_Recover(BSP_FDCAN_1) != BSP_OK && starts[1] == second_starts);
   free_tx[1] = 1;
-  assert(BSP_FDCAN_Transmit(BSP_FDCAN_1, BSP_FDCAN_FORMAT_STD_DATA, 0x100, data, 8) != BSP_OK && tx_count[1] == 2);
+  assert(BSP_FDCAN_Transmit(BSP_FDCAN_1, BSP_FDCAN_FORMAT_STD_DATA, 0x100, data, 8) != BSP_OK && tx_count[1] == 3);
   fail_stop = NULL;
   hfdcan2.Instance->TXBRP = 1; fail_abort = true;
   assert(BSP_FDCAN_Recover(BSP_FDCAN_1) != BSP_OK && starts[1] == second_starts);
@@ -256,13 +264,18 @@ extern int Board_RegisterFdcanEndpoints(void);
 int main(int argc, char** argv) {
   Setup();
   if (argc > 1 && !strcmp(argv[1], "fd")) { TestFdFrames(); return 0; }
+  // BSP 只允许配置一次，过滤器不匹配和成功注册分开运行。
+  if (argc > 1 && !strcmp(argv[1], "bad_filter")) {
+    assert(!Board_RegisterFdcanEndpoints());
+    return 0;
+  }
   if (argc > 1 && !strcmp(argv[1], "board")) {
-    assert(!Board_RegisterFdcanEndpoints());  // FDCAN1 has no extended filter in the template.
-    hfdcan1.Init.ExtFiltersNbr = 0;
+    hfdcan1.Init.ExtFiltersNbr = hfdcan2.Init.ExtFiltersNbr = 0;
     hfdcan2.msgRam.StandardFilterSA = SRAMCAN_BASE;
-    assert(!Board_RegisterFdcanEndpoints());  // Even unused FDCAN2 occupies RAM.
+    assert(!Board_RegisterFdcanEndpoints());  // FDCAN1 与 FDCAN2 的 RAM 不允许重叠。
     hfdcan2.msgRam.StandardFilterSA = SRAMCAN_BASE + 0x400u;
-    assert(Board_RegisterFdcanEndpoints() && filters == 3 && globals == 2);
+    assert(Board_RegisterFdcanEndpoints() && filters == 4 && globals == 3);
+    assert(BSP_FDCAN_GetHandle(BSP_FDCAN_FindEndpoint("fdcan2")) == &hfdcan2);
     assert(BSP_FDCAN_FindEndpoint("fdcan1") != BSP_FDCAN_ERR);
     assert(BSP_FDCAN_FindEndpoint("fdcan3") != BSP_FDCAN_ERR);
     assert(!starts[0] && !starts[1] && !starts[2]);

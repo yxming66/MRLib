@@ -84,6 +84,7 @@ struct Config {
   // 为 true 时单个电机离线只停止该电机；摩擦轮齐全才允许拨弹。
   bool continue_on_motor_failure = false;
   bool require_friction_speed = false;  // 所有摩擦轮均正向达速才允许下一步。
+  uint32_t (*feedback_clock_ms)() = nullptr;  // 可选：读取电机样本后再取时。
 };
 
 struct MotorFeedback {
@@ -315,6 +316,8 @@ class Shoot final {
     return Status::kOk;
   }
 
+  bool enabled() const { return lifecycle_ == Lifecycle::kEnabled; }
+  bool faulted() const { return lifecycle_ == Lifecycle::kFault; }
   const Feedback& feedback() const { return feedback_; }
   const Debug& debug() const { return debug_; }
   const HeatData& heat_data() const { return heat_; }
@@ -415,6 +418,7 @@ class Shoot final {
       if (state.online) health.online_mask |= bit;
       const float current = device->CurrentA();
       const float rpm = device->VelocityRpm();
+      if (config_.feedback_clock_ms) now_ms = config_.feedback_clock_ms();
       if (result != DEVICE_OK || !state.online || !state.feedback_valid || !state.position_valid ||
           state.protocol_fault || state.temperature_limit_latched ||
           !SampleFresh(now_ms, state.last_feedback_tick) ||
